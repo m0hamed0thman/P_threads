@@ -52,6 +52,9 @@ threads = 6
 EOF
 check "input file accepts 'key = value'" "$($P -f "$tmp/input2.txt" | grep -c 'Threads: 6 .*Days: 5000 ')" 1
 
+check "the sample input.txt in the repo works" \
+      "$($P -f input.txt | grep -c 'Threads: 4 .*Days: 200000 ')" 1
+
 echo 4000 > "$tmp/input3.txt"
 check "a bare number in the file means days" "$($P -f "$tmp/input3.txt" | grep -c 'Days: 4000 ')" 1
 

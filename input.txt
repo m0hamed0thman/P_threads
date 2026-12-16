@@ -1,0 +1,10 @@
+# Example input file for ./planets -f input.txt
+# Everything after a # is a comment, so these two lines do nothing.
+#
+# days    = how much data to simulate (1 - 10000000)
+# threads = how many worker threads  (1 - 64)
+# mode    = safe (with the mutex) or unsafe (without it)
+
+days    200000
+threads 4
+mode    safe
