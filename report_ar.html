@@ -21,51 +21,80 @@ a{color:#1d4fb8}
 </head>
 <body><main>
 <h1>تقرير مشروع «طاقة الشمس»</h1>
-<p>محاكاة بسيطة للكواكب باستخدام <code>Pthreads</code> والقسم الحرج (<code>Critical Section</code>).</p>
+<p>محاكاة بسيطة للكواكب باستخدام <code>Pthreads</code>: بيانات ديناميكية، وتقسيم للشغل على الخيوط، وقسم حرج محمي بقفل.</p>
 
 <h2>ملخص</h2>
-<p>كتبتُ برنامجًا بلغة C يمثّل كل كوكب فيه خيطًا (<code>thread</code>)، وتأخذ الكواكب كلها الطاقة من شمس واحدة مشتركة. عند حماية الشمس بقفل (<code>mutex</code>) كانت النتيجة صحيحة في 20 تشغيلًا من 20. وعند إزالة القفل كانت خاطئة في 20 تشغيلًا من 20.</p>
+<p>كتبتُ برنامجًا بلغة C يتحرك فيه كل كوكب على مداره، وتأخذ الكواكب كلها الطاقة من شمس واحدة مشتركة. حجم البيانات، وهو عدد الأيام، يُقرأ من سطر الأوامر أو من ملف إدخال، ويُقسَّم على عدد الخيوط بالعدل بطريقة <code>base + remainder</code>، وعدد الخيوط نفسه باراميتر. القسم الحرج محمي بـ <code>mutex</code> ومحدد في الكود بعنوان واضح. مع القفل كانت النتيجة صحيحة في 20 تشغيلًا من 20، وبدونه ظهرت النتيجة الخاطئة في 9 من 10 تشغيلات على بيانات كبيرة.</p>
 
 <h2>فكرة المشروع</h2>
 <ul>
-<li>عدد الكواكب ثمانية، من عطارد إلى نبتون، وكل كوكب خيط مستقل.</li>
-<li>في كل يوم يتحرك الكوكب في مداره، ثم يأخذ وحدة طاقة واحدة من الشمس.</li>
-<li>حركة الكوكب تخصه وحده، لذلك تتحرك الكواكب معًا على التوازي.</li>
-<li>طاقة الشمس متغير مشترك، لذلك لا يُسمح إلا لكوكب واحد بتعديلها في اللحظة نفسها.</li>
-<li>في النهاية يرسل كل كوكب تحية إلى الكوكب التالي، كما في الكود الذي أرسلته.</li>
+<li>عدد الكواكب ثمانية، من عطارد إلى نبتون، وأسماؤها وأطوال سنواتها بيانات ثابتة.</li>
+<li>كل يوم يتحرك كل كوكب خطوة واحدة في مداره، ثم يأخذ وحدة طاقة واحدة من الشمس.</li>
+<li>البيانات التي تتغير هي عدد الأيام وعدد الخيوط، وكلاهما يُقرأ من الخارج لا من داخل الكود.</li>
+<li>الأيام تُقسَّم على الخيوط: <code>base = days / threads</code>، والباقي <code>days % threads</code> يأخذه أول الخيوط، يومًا لكل خيط.</li>
+<li>زوايا الكواكب متغيرات خاصة بكل خيط، لذلك تحتاج قفلًا.</li>
+<li>طاقة الشمس متغير مشترك، فلا يُسمح إلا لخيط واحد بتعديلها في اللحظة نفسها.</li>
+<li>في النهاية يرسل كل خيط تحية إلى الخيط التالي باستخدام السيمافور، ثم تُجمع الزوايا وتُطبع.</li>
 </ul>
 
 <h2>المشكلة والحل</h2>
 <p><strong>المشكلة:</strong> أخذ الطاقة يتم في ثلاث خطوات: قراءة، ثم طرح، ثم كتابة. لنفرض أن الأرض قرأت 50، ثم قرأ المريخ 50 قبل أن تكتب الأرض. سيكتب كلاهما 49، مع أن الصحيح 48. ضاعت عملية طرح كاملة، وهذا ما يسمى حالة التسابق (<code>race condition</code>).</p>
-<p><strong>الحل:</strong> وضعتُ الخطوات الثلاث بين <code>pthread_mutex_lock</code> و<code>pthread_mutex_unlock</code>. إذا كان كوكب في الداخل، تنتظر بقية الكواكب حتى يخرج.</p>
+<p><strong>الحل:</strong> وضعتُ الخطوات الثلاث بين <code>pthread_mutex_lock</code> و<code>pthread_mutex_unlock</code> داخل دالة <code>take_energy()</code>، وأحطتُها بتعليق واضح يبدأ بـ <code>CRITICAL SECTION</code> وينتهي بـ <code>END CRITICAL SECTION</code>، وهذه الدالة هي المكان الوحيد في البرنامج الذي يلمس <code>sun_energy</code>. إذا كان خيط في الداخل، تنتظر بقية الخيوط حتى يخرج.</p>
 
 <h2>شرح أجزاء الكود</h2>
 <div class="scroll"><table>
 <tr><th>الجزء</th><th>وظيفته</th></tr>
-<tr><td>البيانات المشتركة</td><td>متغيرات عامة تراها كل الخيوط: طاقة الشمس <code>sun_energy</code>، والقفل <code>sun_lock</code>، والرسائل، والسيمافورات.</td></tr>
-<tr><td><code>take_energy()</code></td><td>القسم الحرج. يقفل، ثم يقرأ الطاقة ويطرح 1 ويكتب النتيجة، ثم يفتح القفل.</td></tr>
-<tr><td><code>planet()</code></td><td>الدالة التي ينفذها كل خيط. يحدد <code>rank</code> رقم الكوكب، والزاوية <code>angle</code> متغير خاص لا يحتاج إلى قفل.</td></tr>
-<tr><td>إرسال التحية</td><td>يكتب الكوكب رسالة لجاره ثم يستدعي <code>sem_post</code> ليخبره أنها جاهزة. وينتظر رسالته هو باستخدام <code>sem_wait</code>، فلا يقرأ رسالة فارغة.</td></tr>
-<tr><td><code>pthread_create</code></td><td>ينشئ خيطًا لكل كوكب.</td></tr>
-<tr><td><code>pthread_join</code></td><td>يجعل البرنامج الرئيسي ينتظر حتى تنتهي كل الكواكب.</td></tr>
-<tr><td>نهاية <code>main</code></td><td>تقارن الطاقة المتبقية بالقيمة المتوقعة (1000) وتطبع هل النتيجة صحيحة أم خاطئة.</td></tr>
+<tr><td>البيانات المشتركة</td><td>متغيرات عامة تراها كل الخيوط: طاقة الشمس <code>sun_energy</code>، والقفل <code>sun_lock</code>، والرسائل، والسيمافورات. وفيها أيضًا <code>days</code> و<code>threads_count</code> وهما القيمتان التي تُقرأ من الخارج.</td></tr>
+<tr><td><code>worker_t</code></td><td>بيانات كل خيط: رقمه، وأول يوم في شريحته، وعدد أيامه، وزوايا الكواكب الثمانية. تخص الخيط وحده أثناء العمل، فلا تحتاج قفلًا.</td></tr>
+<tr><td><code>take_energy()</code></td><td>القسم الحرج. يقفل، ثم يقرأ الطاقة ويطرح 1 ويكتب النتيجة، ثم يفتح القفل. وتعليق <code>CRITICAL SECTION</code> يحدده بوضوح.</td></tr>
+<tr><td><code>planet()</code></td><td>الدالة التي ينفذها كل خيط. تدور على أيام شريحته فقط، وتحرك الكواكب في متغيراتها الخاصة، وتستدعي <code>take_energy()</code> عند كل وحدة طاقة.</td></tr>
+<tr><td>قراءة المدخلات</td><td><code>parse_long</code> يقرأ رقمًا صحيحًا ويرفض مثل <code>12abc</code>، و<code>set_mode</code> يقرأ <code>safe</code> أو <code>unsafe</code>، و<code>load_input_file</code> يقرأ ملف الإدخال.</td></tr>
+<tr><td>تقسيم الشغل</td><td><code>base</code> و<code>remainder</code>، ثم يبدأ كل خيط من <code>first_day</code> بعدد أيام <code>count</code>، فتشمل الشرائح كل الأيام دون فراغ ودون تكرار.</td></tr>
+<tr><td>إرسال التحية</td><td>يكتب الخيط رسالة للخيط التالي ثم يستدعي <code>sem_post</code> ليخبره أنها جاهزة، وينتظر رسالته هو باستخدام <code>sem_wait</code>، فلا يقرأ رسالة فارغة.</td></tr>
+<tr><td><code>pthread_create</code></td><td>ينشئ خيطًا لكل شريحة، ويمرر لها بياناتها.</td></tr>
+<tr><td><code>pthread_join</code></td><td>يجعل البرنامج الرئيسي ينتظر حتى تنتهي كل الخيوط، وبعده تجمع <code>main</code> الزوايا بلا قفل لأن لا خيط يعمل.</td></tr>
+<tr><td>نهاية <code>main</code></td><td>تقارن الطاقة المتبقية بالقيمة المتوقعة (1000) وتطبع هل النتيجة صحيحة أم خاطئة، وعدد العمليات الضائعة إن وجدت.</td></tr>
 </table></div>
 <p style="margin-top:14px"><strong>الفرق بين الأداتين:</strong> القفل <code>mutex</code> يحمي البيانات، أما السيمافور <code>semaphore</code> هنا فينظم الترتيب: الكتابة أولًا ثم القراءة.</p>
+
+<h2>تقسيم الشغل</h2>
+<p>الطريقة هي أن يأخذ كل خيط الحصة الأساسية، ثم تُوزَّع بقية القسمة على أول الخيوط:</p>
+<pre>base      = days / threads      الحصة الأساسية لكل خيط
+remainder = days % threads      الأيام الباقية، يوم لكل خيط من الأول
+count(i)  = base + (i &lt; remainder ? 1 : 0)</pre>
+<p>فلا يختلف أي خيطين بأكثر من يوم واحد، ومجموع الحصص يساوي عدد الأيام بالضبط. ويطبع البرنامج جدول التقسيم قبل أن يبدأ العمل حتى يُرى بالعين:</p>
+<p><code>./planets -d 100000 -t 4</code></p>
+<pre>Work division: base = days / threads = 25000, remainder = days % threads = 0
+  thread 0: 25000 days, days [0, 25000)
+  thread 1: 25000 days, days [25000, 50000)
+  thread 2: 25000 days, days [50000, 75000)
+  thread 3: 25000 days, days [75000, 100000)</pre>
+<p><code>./planets -d 3 -t 8</code></p>
+<pre>Work division: base = days / threads = 0, remainder = days % threads = 3
+  thread 0: 1 day, days [0, 1)
+  thread 1: 1 day, days [1, 2)
+  thread 2: 1 day, days [2, 3)
+  thread 3: 0 days, days [3, 3)
+  ... حتى thread 7: 0 days</pre>
+<p style="margin-top:14px">الحالة الثانية تبيّن أن البرنامج يتحمل بيانات أقل من عدد الخيوط: ثلاثة خيوط تعمل، والباقي ينتهي فورًا ويستقبل تحيته ثم ينتهي، والنتيجة تبقى صحيحة.</p>
 
 <h2>ما الذي قمتُ به</h2>
 <ol>
 <li><strong>البيئة:</strong> لم يكن مترجم <code>gcc</code> مثبتًا على الجهاز، وتثبيته يحتاج إلى كلمة مرورك. لذلك نزّلتُ نسخة من مستودعات Ubuntu الرسمية في مجلد مؤقت واستخدمتُها للبناء والاختبار، دون تغيير النظام.</li>
-<li><strong>البرنامج:</strong> كتبتُ <code>planets.c</code> وملف <code>Makefile</code>. تُرجم البرنامج دون أي تحذير.</li>
-<li><strong>الاختبار:</strong> كتبتُ <code>test.sh</code>، وفيه 7 اختبارات نجحت كلها.</li>
+<li><strong>البرنامج:</strong> كتبتُ <code>planets.c</code> وملف <code>Makefile</code>. تُرجم البرنامج دون أي تحذير مع <code>-Wall -Wextra</code>.</li>
+<li><strong>البيانات الديناميكية:</strong> نقلتُ عدد الأيام وعدد الخيوط إلى سطر الأوامر، وإلى ملف إدخال اختياري، فلا توجد أرقام ثابتة تتحكم في حجم العمل.</li>
+<li><strong>تقسيم الشغل:</strong> أضفتُ حساب <code>base</code> و<code>remainder</code> و<code>first_day</code>، وكل خيط يعمل على شريحته وحدها.</li>
+<li><strong>الاختبار:</strong> كتبتُ <code>test.sh</code>، وفيه 53 اختبارًا نجحت كلها، منها اختبارات بعدد خيوط 1 و2 و3 و4 و8 و16، واختبارات ملف الإدخال، واختبارات رفض المدخلات الخاطئة.</li>
 <li><strong>فحص التسابق:</strong> استخدمتُ أداة <code>ThreadSanitizer</code>. لم تجد أي تسابق مع القفل، ووجدته بدون القفل داخل <code>take_energy()</code>.</li>
-<li><strong>العرض المرئي:</strong> أنشأتُ صفحة <a href="index.html"><code>index.html</code></a> التي تعرض الفكرة بالحركة وتشرح كل جزء من الكود.</li>
+<li><strong>العرض المرئي:</strong> حدّثتُ صفحة <a href="index.html"><code>index.html</code></a> لتشرح البيانات الديناميكية وتقسيم الشغل، وتعرض الكود الجديد جزءًا جزءًا.</li>
 </ol>
 
 <h2>النتائج</h2>
-<p>خمس مرات تشغيل لكل وضع، بثمانية كواكب و100,000 يوم. الطاقة الصحيحة المتبقية هي 1,000.</p>
+<p>خمس مرات تشغيل لكل وضع، بثمانية خيوط ومليون يوم، أي ثمانية ملايين عملية على الشمس. الطاقة الصحيحة المتبقية هي 1,000.</p>
 <div class="scroll"><table><tr><th>التشغيل</th><th>مع القفل</th><th>بدون القفل</th><th>العمليات الضائعة</th></tr>
-<tr><td>1</td><td class="n">1,000</td><td class="n">623,703</td><td class="n">622,703</td></tr><tr><td>2</td><td class="n">1,000</td><td class="n">637,118</td><td class="n">636,118</td></tr><tr><td>3</td><td class="n">1,000</td><td class="n">624,097</td><td class="n">623,097</td></tr><tr><td>4</td><td class="n">1,000</td><td class="n">610,883</td><td class="n">609,883</td></tr><tr><td>5</td><td class="n">1,000</td><td class="n">634,457</td><td class="n">633,457</td></tr></table></div>
-<p style="margin-top:14px">بدون القفل تكون النتيجة خاطئة وتختلف في كل مرة. وللقفل ثمن: استغرق التشغيل نحو 96 مللي ثانية معه، ونحو 11 بدونه، لأن الكواكب ينتظر بعضها بعضًا. لكن النتيجة السريعة الخاطئة لا فائدة منها.</p>
+<tr><td>1</td><td class="n">1,000</td><td class="n">1,880,642</td><td class="n">1,879,642</td></tr><tr><td>2</td><td class="n">1,000</td><td class="n">2,300,487</td><td class="n">2,299,487</td></tr><tr><td>3</td><td class="n">1,000</td><td class="n">2,697,957</td><td class="n">2,696,957</td></tr><tr><td>4</td><td class="n">1,000</td><td class="n">3,359,698</td><td class="n">3,358,698</td></tr><tr><td>5</td><td class="n">1,000</td><td class="n">939,698</td><td class="n">938,698</td></tr></table></div>
+<p style="margin-top:14px">بدون القفل تكون النتيجة خاطئة وتختلف في كل مرة. وللقفل ثمن: استغرق التشغيل نحو 135 مللي ثانية معه، ونحو 43 بدونه، لأن الخيوط ينتظر بعضها بعضًا. لكن النتيجة السريعة الخاطئة لا فائدة منها.</p>
+<p>ولاحظ أن الخطأ يظهر دائمًا في اتجاه واحد: الطاقة المتبقية تكون <strong>أكبر</strong> من المتوقع، لأن كل عملية ضائعة تعني أن طرحًا لم يُكتب. لهذا لا يمكن أن تنقص الطاقة عن 1,000 مهما حدث.</p>
 
 <h2>طريقة التشغيل خطوة بخطوة</h2>
 <ol>
@@ -81,102 +110,160 @@ make --version</pre>
 make</pre>
 <p>يجب أن ينتهي البناء دون أي تحذير، ويظهر ملف اسمه <code>planets</code>.</p></li>
 <li><p>شغّل البرنامج:</p>
-<pre>./planets</pre></li>
+<pre>./planets -d 100000 -t 4 -m safe</pre></li>
 </ol>
-<p>الشكل العام للأمر هو عدد الأيام ثم الوضع:</p>
-<pre>./planets [days] [safe|unsafe]</pre>
-<ul>
-<li><code>days</code>: عدد الأيام من 1 إلى 10,000,000. القيمة الافتراضية 100,000.</li>
-<li><code>safe</code>: مع القفل، وهو الوضع الافتراضي. <code>unsafe</code>: بدون القفل.</li>
-</ul>
+<p>الشكل العام للأمر:</p>
+<pre>./planets [-d days] [-t threads] [-m safe|unsafe] [-f inputfile]
+./planets [days] [safe|unsafe]        (الشكل القديم، ما زال يعمل)</pre>
+<div class="scroll"><table>
+<tr><th>الخيار</th><th>معناه</th></tr>
+<tr><td><code>-d days</code></td><td>حجم البيانات: عدد الأيام من 1 إلى 10,000,000. القيمة الافتراضية 100,000.</td></tr>
+<tr><td><code>-t threads</code></td><td>عدد الخيوط من 1 إلى 64. القيمة الافتراضية 8.</td></tr>
+<tr><td><code>-m mode</code></td><td><code>safe</code> مع القفل، وهو الافتراضي، أو <code>unsafe</code> بدونه.</td></tr>
+<tr><td><code>-f file</code></td><td>يقرأ الأيام وعدد الخيوط والوضع من ملف إدخال.</td></tr>
+<tr><td><code>-h</code></td><td>يطبع طريقة الاستخدام.</td></tr>
+</table></div>
+<p>وصيغة ملف الإدخال بسيطة، وكل ما بعد <code>#</code> تعليق يُتجاهل:</p>
+<pre># بيانات المشروع
+days    200000
+threads 4
+mode    safe</pre>
+<p>ويقبل أيضًا <code>days = 200000</code>، ويقبل سطرًا فيه رقم وحده ويعتبره عدد الأيام. والأمر التالي يقرأ الملف:</p>
+<pre>./planets -f input.txt</pre>
 
 <h2>حالات اختبار يدوية</h2>
 <p>جرّب الحالات بالترتيب، وقارن ما يظهر لك بالنتيجة المتوقعة. النتائج هنا من تشغيل فعلي. قد يختلف ترتيب أسطر الرسائل عندك، وهذا طبيعي لأن الخيوط تعمل في الوقت نفسه.</p>
 
-<h3>الحالة 1: يوم واحد يمكن حسابه باليد</h3>
-<pre>./planets 1</pre>
+<h3>الحالة 1: يوم واحد على خيطين</h3>
+<pre>./planets -d 1 -t 2</pre>
 <ul>
 <li><strong>الحساب:</strong> طاقة البداية = 8 كواكب × 1 يوم + 1000 = 1008. يأخذ كل كوكب وحدة واحدة، فيبقى 1000.</li>
-<li><strong>زاوية عطارد:</strong> 360 ÷ 88 ≈ 4 درجات. <strong>زاوية الأرض:</strong> 360 ÷ 365 ≈ 1 درجة.</li>
+<li><strong>التقسيم:</strong> <code>base = 1 / 2 = 0</code> و<code>remainder = 1</code>، فيأخذ الخيط الأول اليوم والخيط الثاني لا شيء.</li>
 </ul>
-<pre>Mode: SAFE (mutex) | Planets: 8 | Days: 1 | Sun energy: 1008
+<pre>Mode: SAFE (mutex) | Threads: 2 | Days: 1 | Sun energy: 1008
 
-Venus    received &gt; Hello Venus, I am Mercury at 4 degrees
-Mars     received &gt; Hello Mars, I am Earth at 1 degrees
-... (8 messages in total)
+Work division: base = days / threads = 0, remainder = days % threads = 1
+  thread 0: 1 day, days [0, 1)
+  thread 1: 0 days, days [1, 1)
+
+thread 1   received &gt; Hello thread 1, I am thread 0 with 1 day
+thread 0   received &gt; Hello thread 0, I am thread 1 with 0 days
+
+Final angles: Mercury=4 Venus=2 Earth=1 Mars=1 Jupiter=0 Saturn=0 Uranus=0 Neptune=0
 
 Sun energy left: 1000 (expected 1000)
 Result: CORRECT</pre>
 
 <h3>الحالة 2: سنة أرضية كاملة</h3>
-<pre>./planets 365</pre>
+<pre>./planets -d 365 -t 4</pre>
 <ul>
-<li><strong>المتوقع:</strong> تكمل الأرض دورة كاملة، فتظهر زاويتها 360 درجة، أي نقطة البداية نفسها.</li>
-<li><strong>تحقق أيضًا:</strong> عدد الرسائل 8، ورسالة المريخ تأتي من الأرض، ورسالة عطارد تأتي من نبتون لأن الحلقة مغلقة.</li>
+<li><strong>المتوقع:</strong> تكمل الأرض دورة كاملة، فتظهر زاويتها 360 درجة، أي نقطة البداية نفسها، وتظهر في الجدول 0 لأن الزاوية تُختصر إلى ما دون 360.</li>
+<li><strong>تحقق أيضًا:</strong> عدد الرسائل يساوي عدد الخيوط، والتحية تدور في حلقة مغلقة.</li>
 </ul>
-<pre>Mars     received &gt; Hello Mars, I am Earth at 360 degrees
-Mercury  received &gt; Hello Mercury, I am Neptune at 2 degrees
+<pre>Work division: base = days / threads = 91, remainder = days % threads = 1
+  thread 0: 92 days, days [0, 92)
+  thread 1: 91 days, days [92, 183)
+  thread 2: 91 days, days [183, 274)
+  thread 3: 91 days, days [274, 365)
+
+Final angles: Mercury=53 Venus=224 Earth=0 Mars=191 Jupiter=30 Saturn=12 Uranus=4 Neptune=2
 
 Sun energy left: 1000 (expected 1000)
 Result: CORRECT</pre>
 
-<h3>الحالة 3: عمل كثير مع القفل</h3>
-<pre>./planets 100000 safe</pre>
+<h3>الحالة 3: بيانات أقل من عدد الخيوط</h3>
+<pre>./planets -d 3 -t 8</pre>
+<ul>
+<li><strong>المتوقع:</strong> ثلاثة خيوط فقط تجد عملًا، والخمسة الباقية تطبع تحيتها وتنتهي، والنتيجة صحيحة.</li>
+</ul>
+<pre>Mode: SAFE (mutex) | Threads: 8 | Days: 3 | Sun energy: 1024
+...
+Sun energy left: 1000 (expected 1000)
+Result: CORRECT</pre>
+
+<h3>الحالة 4: عمل كثير مع القفل</h3>
+<pre>./planets -d 1000000 -t 8 -m safe</pre>
 <ul>
 <li><strong>المتوقع:</strong> يبقى 1000 بالضبط. كرر الأمر عدة مرات، ويجب أن تكون النتيجة <code>CORRECT</code> في كل مرة.</li>
 </ul>
 <pre>Sun energy left: 1000 (expected 1000)
 Result: CORRECT</pre>
 
-<h3>الحالة 4: العمل نفسه بدون القفل</h3>
-<pre>./planets 100000 unsafe</pre>
+<h3>الحالة 5: العمل نفسه بدون القفل</h3>
+<pre>./planets -d 1000000 -t 8 -m unsafe</pre>
 <ul>
 <li><strong>المتوقع:</strong> نتيجة خاطئة <code>WRONG</code>. شغّل الأمر مرتين وستجد رقمًا مختلفًا كل مرة. هذا الخطأ مقصود لإظهار حالة التسابق.</li>
 </ul>
-<pre>Sun energy left: 668839 (expected 1000)
-Result: WRONG, 667839 updates were lost (race condition)
+<pre>Sun energy left: 1880642 (expected 1000)
+Result: WRONG, 1879642 updates were lost (race condition)
 
-Sun energy left: 676363 (expected 1000)
-Result: WRONG, 675363 updates were lost (race condition)</pre>
+Sun energy left: 2300487 (expected 1000)
+Result: WRONG, 2299487 updates were lost (race condition)</pre>
 
-<h3>الحالة 5: الخطأ الذي يختبئ</h3>
-<pre>./planets 10 unsafe</pre>
+<h3>الحالة 6: الخطأ الذي يختبئ</h3>
+<pre>./planets -d 10 -t 8 -m unsafe</pre>
 <ul>
-<li><strong>المتوقع:</strong> غالبًا <code>CORRECT</code> رغم عدم وجود القفل. عند تشغيله 50 مرة كانت النتيجة صحيحة في 49 منها.</li>
+<li><strong>المتوقع:</strong> غالبًا <code>CORRECT</code> رغم عدم وجود القفل. عند تشغيله 20 مرة كانت النتيجة صحيحة في 20 منها.</li>
 <li><strong>السبب:</strong> العمل قليل جدًا، فينتهي كل خيط غالبًا قبل أن يتداخل مع غيره.</li>
 <li><strong>الدرس:</strong> نجاح البرنامج مرة لا يعني أنه آمن. القفل ضروري حتى لو لم يظهر الخطأ.</li>
 </ul>
 
-<h3>الحالة 6: إدخال غير صحيح</h3>
-<pre>./planets 0
-./planets abc</pre>
+<h3>الحالة 7: بيانات من ملف</h3>
+<pre>./planets -f input.txt</pre>
 <ul>
-<li><strong>المتوقع:</strong> يرفض البرنامج الإدخال ويعرض طريقة الاستخدام.</li>
+<li><strong>المتوقع:</strong> يظهر في أول سطر <code>Days: 200000</code> و<code>Threads: 4</code>، ويُقسَّم الشغل أربعة أجزاء متساوية.</li>
 </ul>
-<pre>Usage: ./planets [days 1-10000000] [safe|unsafe]</pre>
+<pre>Mode: SAFE (mutex) | Threads: 4 | Days: 200000 | Sun energy: 1601000
+
+Work division: base = days / threads = 50000, remainder = days % threads = 0
+  thread 0: 50000 days, days [0, 50000)
+  ...
+Sun energy left: 1000 (expected 1000)
+Result: CORRECT</pre>
+
+<h3>الحالة 8: إدخال غير صحيح</h3>
+<pre>./planets -d 0
+./planets -d abc
+./planets -t 0
+./planets -t 65
+./planets -m fast
+./planets -f nope.txt</pre>
+<ul>
+<li><strong>المتوقع:</strong> يرفض البرنامج الإدخال ويطبع رسالة واضحة، ويعيد رمز خروج 2.</li>
+</ul>
+<pre>planets: days must be between 1 and 10000000
+planets: -d needs a whole number
+planets: threads must be between 1 and 64
+planets: threads must be between 1 and 64
+planets: -m must be safe or unsafe
+planets: cannot open input file 'nope.txt'</pre>
 
 <h3>جدول المراجعة</h3>
 <div class="scroll"><table>
 <tr><th>الحالة</th><th>الأمر</th><th>ما يجب أن تراه</th><th>نجحت؟</th></tr>
-<tr><td>1</td><td><code>./planets 1</code></td><td>البداية 1008 والمتبقي 1000</td><td>☐</td></tr>
-<tr><td>2</td><td><code>./planets 365</code></td><td>الأرض عند 360 درجة، و8 رسائل</td><td>☐</td></tr>
-<tr><td>3</td><td><code>./planets 100000 safe</code></td><td><code>CORRECT</code> دائمًا</td><td>☐</td></tr>
-<tr><td>4</td><td><code>./planets 100000 unsafe</code></td><td><code>WRONG</code> ورقم مختلف كل مرة</td><td>☐</td></tr>
-<tr><td>5</td><td><code>./planets 10 unsafe</code></td><td>غالبًا <code>CORRECT</code> بالمصادفة</td><td>☐</td></tr>
-<tr><td>6</td><td><code>./planets 0</code></td><td>رسالة <code>Usage</code></td><td>☐</td></tr>
+<tr><td>1</td><td><code>./planets -d 1 -t 2</code></td><td>البداية 1008 والمتبقي 1000</td><td>☐</td></tr>
+<tr><td>2</td><td><code>./planets -d 365 -t 4</code></td><td>الأرض عند 0 درجة</td><td>☐</td></tr>
+<tr><td>3</td><td><code>./planets -d 3 -t 8</code></td><td>ثلاثة خيوط تعمل والباقي صفر</td><td>☐</td></tr>
+<tr><td>4</td><td><code>./planets -d 1000000 -t 8 -m safe</code></td><td><code>CORRECT</code> دائمًا</td><td>☐</td></tr>
+<tr><td>5</td><td><code>./planets -d 1000000 -t 8 -m unsafe</code></td><td><code>WRONG</code> ورقم مختلف كل مرة</td><td>☐</td></tr>
+<tr><td>6</td><td><code>./planets -d 10 -t 8 -m unsafe</code></td><td>غالبًا <code>CORRECT</code> بالمصادفة</td><td>☐</td></tr>
+<tr><td>7</td><td><code>./planets -f input.txt</code></td><td>الأيام والخيوط من الملف</td><td>☐</td></tr>
+<tr><td>8</td><td><code>./planets -d 0</code></td><td>رسالة خطأ ورمز خروج 2</td><td>☐</td></tr>
 </table></div>
 
 <h3>الاختبار التلقائي</h3>
 <p>بعد التجربة اليدوية، شغّل كل الاختبارات بأمر واحد:</p>
 <pre>make test</pre>
-<p>يجب أن يكون السطر الأخير <code>7 passed, 0 failed</code>.</p>
+<p>يجب أن يكون السطر الأخير <code>53 passed, 0 failed</code>.</p>
 
 <h2>حدود المشروع</h2>
 <ul>
 <li>مدة سنة كل كوكب حقيقية تقريبًا، لكن المدارات دائرية وتبدأ كلها من الزاوية صفر. الهدف تعليم الخيوط، وليس الدقة الفلكية.</li>
-<li>الحركة في صفحة <code>index.html</code> نموذج مبطّأ بخمسة أيام لكل كوكب، وليست اتصالًا مباشرًا ببرنامج C.</li>
+<li>الحركة في صفحة <code>index.html</code> نموذج مبطّأ للقسم الحرج بخمسة أيام لكل كوكب، وليست اتصالًا مباشرًا ببرنامج C.</li>
+<li>لا يوجد خيار تحسين (<code>-O</code>) في <code>Makefile</code> بقصد: المترجم قد يحوّل القراءة والطرح والكتابة إلى عملية واحدة، فتختفي حالة التسابق التي نريد إظهارها.</li>
+<li>الحد الأقصى 64 خيطًا، وهو أكثر من كافٍ لمثل هذه التجربة.</li>
 </ul>
 
 <h2>الخلاصة</h2>
-<p>أي متغير يعدّله أكثر من خيط يحتاج إلى حماية. اجعل القسم الحرج قصيرًا، واترك العمل الخاص خارجه ليُنفَّذ على التوازي.</p>
+<p>أي متغير يعدّله أكثر من خيط يحتاج إلى حماية. اجعل القسم الحرج قصيرًا، واترك العمل الخاص خارجه ليُنفَّذ على التوازي. وإذا كانت البيانات تتغير الحجم، فاجعل حجمها وعدد الخيوط مدخلات، ووزّعها بالعدل قبل أن تبدأ الخيوط عملها.</p>
 </main></body></html>

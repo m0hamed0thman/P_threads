@@ -56,7 +56,8 @@ a{color:var(--sun)}
 <body>
 <main>
 <h1>Eight planets, one Sun</h1>
-<p>Every planet is a <strong>thread</strong>. Each day it moves along its own orbit, then takes 1 unit of energy from the Sun. The Sun is <strong>shared</strong>, so only one planet may touch it at a time. That short moment is the <strong>critical section</strong>.</p>
+<p>Every planet moves along its own orbit, and every day each planet takes 1 unit of energy from the Sun. The Sun is <strong>shared</strong>, so only one thread may touch it at a time: that short moment is the <strong>critical section</strong>, and a <strong>mutex</strong> guards it.</p>
+<p>The days are the program's <strong>data</strong>. They are not fixed in the code: they come from the command line or from a file, and they are split fairly over the worker threads.</p>
 
 <div class="bar">
   <button id="safe" aria-pressed="true">With mutex</button>
@@ -89,7 +90,28 @@ a{color:var(--sun)}
     <div class="box"><p id="say" aria-live="polite"></p></div>
   </div>
 </div>
-<p class="dim" style="margin-top:14px">This animation is a slowed-down model of <code>planets.c</code> with 5 days per planet. The real program's results are <a href="#results">below</a>.</p>
+<p class="dim" style="margin-top:14px">This animation slows the critical section down: 5 days per planet, one planet at a time reaching the Sun. The real program's results are <a href="#results">below</a>.</p>
+
+<h2>The data, and how it is divided</h2>
+<p>The work is measured in <strong>days</strong>. One day means every planet moves one step and takes one unit of energy, so <code>days</code> days are <code>8 &times; days</code> updates on the Sun. The size of that data is read from the command line (<code>-d</code>) or from an input file (<code>-f</code>), and the number of threads is a parameter too (<code>-t</code>).</p>
+<p>The data is split with <code>base = days / threads</code> and <code>remainder = days % threads</code>: every thread gets <code>base</code> days, and the first <code>remainder</code> threads get one day more. No two shares differ by more than one day.</p>
+<div class="two">
+<div class="box"><h3>100,000 days over 4 threads</h3>
+<p class="dim" style="margin:0 0 10px">base = 100000 / 4 = <b>25000</b>, remainder = 100000 % 4 = <b>0</b></p>
+<pre>thread 0: 25000 days, days [0, 25000)
+thread 1: 25000 days, days [25000, 50000)
+thread 2: 25000 days, days [50000, 75000)
+thread 3: 25000 days, days [75000, 100000)</pre></div>
+<div class="box"><h3>3 days over 8 threads</h3>
+<p class="dim" style="margin:0 0 10px">base = 3 / 8 = <b>0</b>, remainder = 3 % 8 = <b>3</b></p>
+<pre>thread 0: 1 day, days [0, 1)
+thread 1: 1 day, days [1, 2)
+thread 2: 1 day, days [2, 3)
+thread 3: 0 days, days [3, 3)
+...
+thread 7: 0 days, days [3, 3)</pre>
+<p class="dim" style="margin:10px 0 0">More threads than data still works: the extra threads get nothing to do and simply greet their neighbour.</p></div>
+</div>
 
 <h2>The problem and the solution</h2>
 <div class="two">
@@ -100,28 +122,46 @@ a{color:var(--sun)}
 <h2>The code, part by part</h2>
 <p class="dim">This is the complete <code>planets.c</code>, apart from its opening comment.</p>
 
-<section class="part"><pre>#include &lt;stdio.h&gt;
-#include &lt;stdlib.h&gt;
-#include &lt;string.h&gt;
+<section class="part"><pre>#include &lt;errno.h&gt;
 #include &lt;pthread.h&gt;
-#include &lt;semaphore.h&gt;</pre><div><h3>Libraries</h3><ul><li><code>pthread.h</code> gives us threads and the mutex.</li><li><code>semaphore.h</code> gives us semaphores.</li><li>The others are for printing, reading numbers and comparing text.</li></ul></div></section>
+#include &lt;semaphore.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;</pre><div><h3>Libraries</h3><ul><li><code>pthread.h</code> gives us threads and the mutex.</li><li><code>semaphore.h</code> gives us semaphores.</li><li><code>errno.h</code> is needed to check the number reader: <code>strtol</code> sets it when the number is too big.</li><li>The rest is printing, <code>strtol</code> and text comparison.</li></ul></div></section>
 <section class="part"><pre>/* ---------- 1. Shared data (all threads can see it) ---------- */
-#define PLANETS 8
-#define MSG_MAX 100
+#define PLANETS     8
+#define MAX_THREADS 64
+#define MSG_MAX     100
 
 const char  *name[PLANETS] = {&quot;Mercury&quot;, &quot;Venus&quot;,  &quot;Earth&quot;,  &quot;Mars&quot;,
                               &quot;Jupiter&quot;, &quot;Saturn&quot;, &quot;Uranus&quot;, &quot;Neptune&quot;};
 const double year[PLANETS] = {88, 225, 365, 687, 4333, 10759, 30687, 60190};
 
-long days = 100000;          /* how many days to simulate            */
-int  safe = 1;               /* 1 = use the mutex, 0 = no protection */
+/* The data: how many days to simulate, and over how many threads.
+   Both values are read from the command line or from an input file. */
+long days          = 100000;   /* size of the data                     */
+long threads_count = 8;        /* number of worker threads             */
+int  safe          = 1;        /* 1 = use the mutex, 0 = no protection */
 
-long            sun_energy;  /* THE shared variable                  */
+long            sun_energy;    /* THE shared variable                  */
 pthread_mutex_t sun_lock = PTHREAD_MUTEX_INITIALIZER;
 
-char  messages[PLANETS][MSG_MAX];
-sem_t semaphores[PLANETS];</pre><div><h3>1. Shared data</h3><ul><li>Global variables are visible to every thread.</li><li><code>year</code> is the length of each planet's year in Earth days.</li><li><code>sun_energy</code> is the variable all planets fight over.</li><li><code>sun_lock</code> is the mutex that protects it.</li><li><code>messages</code> and <code>semaphores</code> have one place per planet, as in the original example.</li></ul></div></section>
+char  messages[MAX_THREADS][MSG_MAX];
+sem_t semaphores[MAX_THREADS];</pre><div><h3>1. Shared data, and the size of the data</h3><ul><li>The eight planets are fixed: <code>name</code> and <code>year</code> never change.</li><li><code>days</code> and <code>threads_count</code> are not fixed in the code: they are filled from the command line or from the input file.</li><li><code>sun_energy</code> is the variable all threads fight over, and <code>sun_lock</code> is the mutex that protects it.</li><li><code>messages</code> and <code>semaphores</code> now have one slot per thread, because the greeting ring connects the worker threads.</li></ul></div></section>
+<section class="part"><pre>/* Everything one worker needs. While the work runs, every field here
+   belongs to one thread only, so it needs no lock. main reads them
+   after pthread_join, when no thread is running any more. */
+typedef struct {
+    long   id;                 /* 0 .. threads_count-1                */
+    long   first_day;          /* first day of this worker&#x27;s slice    */
+    long   count;              /* how many days it got                */
+    double angle[PLANETS];     /* how far it moved each planet        */
+} worker_t;</pre><div><h3>2. What one worker carries</h3><ul><li>One <code>worker_t</code> per thread: which slice of the days it owns, and its own copy of the eight angles.</li><li>While the work runs, every field belongs to one thread only, so it needs no lock.</li><li><code>main</code> reads them after <code>pthread_join</code>, when no thread is running any more.</li></ul></div></section>
 <section class="part"><pre>/* ---------- 2. Critical section ---------- */
+/* ====================== CRITICAL SECTION ====================== */
+/* Only one thread may be inside this function at a time.         */
+/* Read the Sun, change it, write it back: three steps that must  */
+/* not be mixed with another thread&#x27;s three steps.                */
 void take_energy(void) {
     if (safe) pthread_mutex_lock(&amp;sun_lock);
 
@@ -130,58 +170,238 @@ void take_energy(void) {
     sun_energy = energy;        /* write  */
 
     if (safe) pthread_mutex_unlock(&amp;sun_lock);
-}</pre><div><h3>2. Critical section</h3><ul><li><code>lock</code>: enter, or wait if another planet is inside.</li><li>Read, change, write: three steps that must not be mixed with another thread's steps.</li><li><code>unlock</code>: leave and let the next planet in.</li><li><code>if (safe)</code> lets us switch the mutex off to see the problem.</li></ul></div></section>
-<section class="part"><pre>/* ---------- 3. The life of one planet (thread function) ---------- */
-void *planet(void *rank) {
-    long   me    = (long)rank;
-    long   next  = (me + 1) % PLANETS;
-    double angle = 0;           /* private: every thread has its own */
+}
+/* ==================== END CRITICAL SECTION ==================== */</pre><div><h3>3. The critical section</h3><ul><li>The banner makes the critical section easy to find: this is the only function that touches <code>sun_energy</code>.</li><li><code>lock</code>: enter, or wait if another thread is inside.</li><li>Read, change, write: three steps that must not be mixed with another thread's three steps.</li><li><code>unlock</code>: leave and let the next thread in.</li><li><code>if (safe)</code> lets us switch the mutex off to see the problem.</li></ul></div></section>
+<section class="part"><pre>/* ---------- 3. The life of one worker (thread function) ---------- */
+void *planet(void *arg) {
+    worker_t *w    = (worker_t *)arg;
+    long      next = (w-&gt;id + 1) % threads_count;   /* the ring: last -&gt; first */
 
-    for (long d = 0; d &lt; days; d++) {
-        angle += 360.0 / year[me];
-        if (angle &gt;= 360.0) angle -= 360.0;
-        take_energy();
-    }</pre><div><h3>3. The life of one planet</h3><ul><li>All 8 threads run this same function. <code>rank</code> tells each one which planet it is.</li><li><code>angle</code> is a local variable, so it is private. Moving needs no lock and runs in parallel.</li><li>Only <code>take_energy()</code> touches shared data, so the locked part stays very short.</li></ul></div></section>
-<section class="part"><pre>    /* ---------- 4. Greet the next planet (semaphores) ---------- */
-    snprintf(messages[next], MSG_MAX, &quot;Hello %s, I am %s at %.0f degrees&quot;,
-             name[next], name[me], angle);
-    sem_post(&amp;semaphores[next]);    /* &quot;your message is ready&quot;     */
+    /* Only this worker&#x27;s own slice of the data. */
+    for (long d = w-&gt;first_day; d &lt; w-&gt;first_day + w-&gt;count; d++) {
+        for (int p = 0; p &lt; PLANETS; p++) {
+            w-&gt;angle[p] += 360.0 / year[p];   /* private: no lock needed */
+            if (w-&gt;angle[p] &gt;= 360.0) w-&gt;angle[p] -= 360.0;
+            take_energy();                    /* shared: needs the lock  */
+        }
+    }</pre><div><h3>4. The work of one thread</h3><ul><li>Every thread runs this same function and receives its own <code>worker_t</code>.</li><li>The loop covers only this thread's slice: from <code>first_day</code> for <code>count</code> days.</li><li>The angles are private, so moving a planet needs no lock and the threads really work in parallel.</li><li>Only <code>take_energy()</code> touches shared data, so the locked part stays very short.</li></ul></div></section>
+<section class="part"><pre>    /* ---------- 4. Greet the next worker (semaphores) ---------- */
+    snprintf(messages[next], MSG_MAX, &quot;Hello thread %ld, I am thread %ld with %ld day%s&quot;,
+             next, w-&gt;id, w-&gt;count, w-&gt;count == 1 ? &quot;&quot; : &quot;s&quot;);
+    sem_post(&amp;semaphores[next]);    /* &quot;my message for you is ready&quot;  */
 
-    sem_wait(&amp;semaphores[me]);      /* wait until mine is ready    */
-    printf(&quot;%-8s received &gt; %s\n&quot;, name[me], messages[me]);
+    sem_wait(&amp;semaphores[w-&gt;id]);   /* wait until my own message is ready */
+    printf(&quot;thread %-3ld received &gt; %s\n&quot;, w-&gt;id, messages[w-&gt;id]);
     return NULL;
-}</pre><div><h3>4. Greeting the neighbour</h3><ul><li>Each planet writes a message for the next one. Neptune writes to Mercury, which closes the ring.</li><li><code>sem_post</code> says "your message is ready".</li><li><code>sem_wait</code> sleeps until my own message is ready, so nobody reads an empty message.</li><li>A mutex protects data. A semaphore here controls <em>order</em>.</li></ul></div></section>
-<section class="part"><pre>/* ---------- 5. main: create the planets, wait, check the Sun ---------- */
-int main(int argc, char *argv[]) {
-    pthread_t threads[PLANETS];
+}</pre><div><h3>5. Greeting the neighbour</h3><ul><li>Each thread writes a message for the next one, and the last thread writes to thread 0, which closes the ring.</li><li><code>sem_post</code> says "my message for you is ready".</li><li><code>sem_wait</code> sleeps until my own message is ready, so nobody reads an empty message.</li><li>A mutex protects data. A semaphore here controls <em>order</em>.</li></ul></div></section>
+<section class="part"><pre>/* ---------- 5. Reading the data (command line or input file) ---------- */
+/* A whole number, or nothing: &quot;100000&quot; yes, &quot;12abc&quot; no. */
+static int parse_long(const char *text, long *value) {
+    char *end = NULL;
+    errno = 0;
+    long v = strtol(text, &amp;end, 10);
+    if (errno != 0 || end == text || *end != &#x27;\0&#x27;) return 0;
+    *value = v;
+    return 1;
+}
 
-    if (argc &gt; 1) days = strtol(argv[1], NULL, 10);
-    if (argc &gt; 2) safe = strcmp(argv[2], &quot;unsafe&quot;) != 0;
-    if (days &lt; 1 || days &gt; 10000000) {
-        fprintf(stderr, &quot;Usage: %s [days 1-10000000] [safe|unsafe]\n&quot;, argv[0]);
-        return 2;
+static int set_mode(const char *text) {
+    if (strcmp(text, &quot;safe&quot;) == 0)   { safe = 1; return 1; }
+    if (strcmp(text, &quot;unsafe&quot;) == 0) { safe = 0; return 1; }
+    return 0;
+}</pre><div><h3>6. Reading a number, and the mode</h3><ul><li><code>parse_long</code> accepts <code>100000</code> and refuses <code>12abc</code>, so a typo cannot pass silently.</li><li><code>set_mode</code> turns the word <code>safe</code> or <code>unsafe</code> into the flag <code>safe</code>.</li></ul></div></section>
+<section class="part"><pre>/* One setting of the input file: &quot;days 500&quot;, &quot;days = 500&quot; or a bare &quot;500&quot;. */
+static int apply_setting(const char *key, const char *value) {
+    long v;
+
+    if (strcmp(key, &quot;days&quot;) == 0) {
+        if (!parse_long(value, &amp;v)) return 0;
+        days = v;
+        return 1;
+    }
+    if (strcmp(key, &quot;threads&quot;) == 0) {
+        if (!parse_long(value, &amp;v)) return 0;
+        threads_count = v;
+        return 1;
+    }
+    if (strcmp(key, &quot;mode&quot;) == 0) return set_mode(value);
+    return 0;
+}
+
+/* input.txt looks like this (the # part is a comment):
+ *
+ *   days    200000
+ *   threads 4
+ *   mode    safe
+ */
+static int load_input_file(const char *path) {
+    FILE *file = fopen(path, &quot;r&quot;);
+    if (file == NULL) {
+        fprintf(stderr, &quot;planets: cannot open input file &#x27;%s&#x27;\n&quot;, path);
+        return 0;
     }
 
-    long start = PLANETS * days + 1000;   /* 1000 units must remain */
+    char line[256];
+    int  ok = 1;
+
+    while (ok &amp;&amp; fgets(line, sizeof line, file) != NULL) {
+        char *comment = strchr(line, &#x27;#&#x27;);       /* drop the comment part */
+        if (comment != NULL) *comment = &#x27;\0&#x27;;
+
+        char *p = line;
+        while (*p == &#x27; &#x27; || *p == &#x27;\t&#x27;) p++;
+        if (*p == &#x27;\0&#x27; || *p == &#x27;\n&#x27; || *p == &#x27;\r&#x27;) continue;   /* empty line */
+
+        char key[64] = {0}, value[64] = {0};
+        int  i = 0;
+        while (*p != &#x27;\0&#x27; &amp;&amp; *p != &#x27; &#x27; &amp;&amp; *p != &#x27;\t&#x27; &amp;&amp; *p != &#x27;=&#x27; &amp;&amp;
+               *p != &#x27;\n&#x27; &amp;&amp; *p != &#x27;\r&#x27; &amp;&amp; i &lt; 63)
+            key[i++] = *p++;
+        while (*p == &#x27; &#x27; || *p == &#x27;\t&#x27;) p++;
+        if (*p == &#x27;=&#x27;) { p++; while (*p == &#x27; &#x27; || *p == &#x27;\t&#x27;) p++; }
+        i = 0;
+        while (*p != &#x27;\0&#x27; &amp;&amp; *p != &#x27; &#x27; &amp;&amp; *p != &#x27;\t&#x27; &amp;&amp;
+               *p != &#x27;\n&#x27; &amp;&amp; *p != &#x27;\r&#x27; &amp;&amp; i &lt; 63)
+            value[i++] = *p++;
+
+        int good;
+        if (value[0] == &#x27;\0&#x27;)                    /* a bare number means &quot;days N&quot; */
+            good = apply_setting(&quot;days&quot;, key);
+        else
+            good = apply_setting(key, value);
+
+        if (!good) {
+            fprintf(stderr, &quot;planets: bad line in &#x27;%s&#x27;: %s %s\n&quot;, path, key, value);
+            ok = 0;
+        }
+    }
+
+    fclose(file);
+    return ok;
+}</pre><div><h3>7. Reading the data from a file</h3><ul><li><code>apply_setting</code> knows three names: <code>days</code>, <code>threads</code> and <code>mode</code>.</li><li><code>load_input_file</code> drops everything after <code>#</code>, skips empty lines, and splits each line into a key and a value.</li><li>It accepts <code>days 500</code>, <code>days = 500</code>, and a line with a bare number, which means days.</li><li>A line it does not understand stops the program with an error instead of guessing.</li></ul></div></section>
+<section class="part"><pre>static void usage(const char *program) {
+    fprintf(stderr,
+            &quot;Usage: %s [-d days] [-t threads] [-m safe|unsafe] [-f inputfile]\n&quot;
+            &quot;       %s [days] [safe|unsafe]      (old style)\n&quot;
+            &quot;  -d days     how much data: days to simulate (1-10000000)\n&quot;
+            &quot;  -t threads  how many worker threads (1-%d)\n&quot;
+            &quot;  -m mode     safe (mutex) or unsafe (no mutex)\n&quot;
+            &quot;  -f file     read days, threads and mode from a file\n&quot;
+            &quot;  -h          show this help\n&quot;,
+            program, program, MAX_THREADS);
+}</pre><div><h3>8. Usage</h3><ul><li>One function that prints the options, so <code>-h</code> and every mistake show the same text.</li></ul></div></section>
+<section class="part"><pre>/* ---------- 6. main: split the data, start the workers, check the Sun ---------- */
+int main(int argc, char *argv[]) {
+    const char *program = argv[0];
+
+    for (int i = 1; i &lt; argc; i++) {
+        const char *arg = argv[i];
+
+        if (strcmp(arg, &quot;-h&quot;) == 0 || strcmp(arg, &quot;--help&quot;) == 0) {
+            usage(program);
+            return 0;
+        }
+        if (strcmp(arg, &quot;-d&quot;) == 0 || strcmp(arg, &quot;-t&quot;) == 0 ||
+            strcmp(arg, &quot;-m&quot;) == 0 || strcmp(arg, &quot;-f&quot;) == 0) {
+            if (i + 1 &gt;= argc) {
+                fprintf(stderr, &quot;planets: option %s needs a value\n&quot;, arg);
+                usage(program);
+                return 2;
+            }
+        }
+
+        if (strcmp(arg, &quot;-d&quot;) == 0) {
+            if (!parse_long(argv[++i], &amp;days)) {
+                fprintf(stderr, &quot;planets: -d needs a whole number\n&quot;);
+                return 2;
+            }
+        } else if (strcmp(arg, &quot;-t&quot;) == 0) {
+            if (!parse_long(argv[++i], &amp;threads_count)) {
+                fprintf(stderr, &quot;planets: -t needs a whole number\n&quot;);
+                return 2;
+            }
+        } else if (strcmp(arg, &quot;-m&quot;) == 0) {
+            if (!set_mode(argv[++i])) {
+                fprintf(stderr, &quot;planets: -m must be safe or unsafe\n&quot;);
+                return 2;
+            }
+        } else if (strcmp(arg, &quot;-f&quot;) == 0) {
+            if (!load_input_file(argv[++i])) return 2;
+        } else if (strcmp(arg, &quot;safe&quot;) == 0 || strcmp(arg, &quot;unsafe&quot;) == 0) {
+            set_mode(arg);                       /* old style: ./planets 1000 unsafe */
+        } else if (!parse_long(arg, &amp;days)) {    /* old style: ./planets 100000      */
+            fprintf(stderr, &quot;planets: unknown option &#x27;%s&#x27;\n&quot;, arg);
+            usage(program);
+            return 2;
+        }
+    }
+
+    if (days &lt; 1 || days &gt; 10000000) {
+        fprintf(stderr, &quot;planets: days must be between 1 and 10000000\n&quot;);
+        return 2;
+    }
+    if (threads_count &lt; 1 || threads_count &gt; MAX_THREADS) {
+        fprintf(stderr, &quot;planets: threads must be between 1 and %d\n&quot;, MAX_THREADS);
+        return 2;
+    }</pre><div><h3>9. main: reading the command line</h3><ul><li>The loop reads <code>-d</code>, <code>-t</code>, <code>-m</code> and <code>-f</code>, and refuses an option that has no value.</li><li>The old form <code>./planets 100000 safe</code> still works, so the commands written earlier stay valid.</li><li>After the loop the limits are checked: 1 to 10,000,000 days, and 1 to 64 threads.</li></ul></div></section>
+<section class="part"><pre>    /* ---------- workload division: base + remainder ---------- */
+    long base      = days / threads_count;   /* every thread gets this much */
+    long remainder = days % threads_count;   /* the rest, one day each     */
+
+    worker_t  workers[MAX_THREADS];
+    pthread_t threads[MAX_THREADS];
+    long      first = 0;
+
+    for (long i = 0; i &lt; threads_count; i++) {
+        long count = base + (i &lt; remainder ? 1 : 0);
+        workers[i].id        = i;
+        workers[i].first_day = first;
+        workers[i].count     = count;
+        for (int p = 0; p &lt; PLANETS; p++) workers[i].angle[p] = 0.0;
+        first += count;
+    }
+
+    long start = days * PLANETS + 1000;   /* 1000 units must remain */
     sun_energy = start;
-    printf(&quot;Mode: %s | Planets: %d | Days: %ld | Sun energy: %ld\n\n&quot;,
-           safe ? &quot;SAFE (mutex)&quot; : &quot;UNSAFE (no mutex)&quot;, PLANETS, days, start);</pre><div><h3>5. main: settings</h3><ul><li>Reads the number of days and the mode from the command line.</li><li>Refuses wrong input.</li><li>Gives the Sun exactly enough energy for 1000 units to remain. This makes the result easy to check.</li></ul></div></section>
-<section class="part"><pre>    for (long i = 0; i &lt; PLANETS; i++)
+
+    printf(&quot;Mode: %s | Threads: %ld | Days: %ld | Sun energy: %ld\n\n&quot;,
+           safe ? &quot;SAFE (mutex)&quot; : &quot;UNSAFE (no mutex)&quot;, threads_count, days, start);
+
+    printf(&quot;Work division: base = days / threads = %ld, remainder = days %% threads = %ld\n&quot;,
+           base, remainder);
+    for (long i = 0; i &lt; threads_count; i++)
+        printf(&quot;  thread %ld: %ld day%s, days [%ld, %ld)\n&quot;, workers[i].id,
+               workers[i].count, workers[i].count == 1 ? &quot;&quot; : &quot;s&quot;,
+               workers[i].first_day, workers[i].first_day + workers[i].count);
+    printf(&quot;\n&quot;);</pre><div><h3>10. Workload division: base + remainder</h3><ul><li><code>base = days / threads</code>: the share every thread gets.</li><li><code>remainder = days % threads</code>: the days left over, one extra day for the first <code>remainder</code> threads.</li><li>No two threads differ by more than one day, and the shares add up to exactly <code>days</code>.</li><li><code>first_day</code> is carried from one thread to the next, so the slices follow each other without a gap.</li><li>The table is printed before the work starts, so the division can be checked by eye.</li></ul></div></section>
+<section class="part"><pre>    for (long i = 0; i &lt; threads_count; i++)
         sem_init(&amp;semaphores[i], 0, 0);
 
-    for (long i = 0; i &lt; PLANETS; i++)
-        if (pthread_create(&amp;threads[i], NULL, planet, (void *)i) != 0) {
+    for (long i = 0; i &lt; threads_count; i++)
+        if (pthread_create(&amp;threads[i], NULL, planet, &amp;workers[i]) != 0) {
             fprintf(stderr, &quot;Could not create thread %ld\n&quot;, i);
             return 2;
         }
 
-    for (long i = 0; i &lt; PLANETS; i++)
+    for (long i = 0; i &lt; threads_count; i++)
         pthread_join(threads[i], NULL);
 
-    for (long i = 0; i &lt; PLANETS; i++)
+    for (long i = 0; i &lt; threads_count; i++)
         sem_destroy(&amp;semaphores[i]);
-    pthread_mutex_destroy(&amp;sun_lock);</pre><div><h3>6. main: create and wait</h3><ul><li><code>sem_init(..., 0, 0)</code>: each semaphore starts at 0, meaning "no message yet".</li><li><code>pthread_create</code> starts one thread per planet and passes its number.</li><li><code>pthread_join</code> waits for every planet to finish.</li><li>Then the semaphores and the mutex are destroyed.</li></ul></div></section>
-<section class="part"><pre>    long expected = start - PLANETS * days;
+    pthread_mutex_destroy(&amp;sun_lock);</pre><div><h3>11. Start the threads and wait</h3><ul><li><code>sem_init(..., 0, 0)</code>: each semaphore starts at 0, meaning "no message yet".</li><li><code>pthread_create</code> starts one thread per worker and passes its <code>worker_t</code>.</li><li><code>pthread_join</code> waits for every thread to finish, then the semaphores and the mutex are destroyed.</li></ul></div></section>
+<section class="part"><pre>    /* No thread is running now, so adding up the parts needs no lock. */
+    double angle[PLANETS] = {0};
+    for (long i = 0; i &lt; threads_count; i++)
+        for (int p = 0; p &lt; PLANETS; p++) angle[p] += workers[i].angle[p];
+
+    printf(&quot;\nFinal angles:&quot;);
+    for (int p = 0; p &lt; PLANETS; p++) {
+        double a = angle[p];
+        while (a &gt;= 360.0) a -= 360.0;
+        printf(&quot; %s=%.0f&quot;, name[p], a);
+    }
+    printf(&quot;\n&quot;);</pre><div><h3>12. After the join: add up the parts</h3><ul><li>Each thread kept its own angles, so the parts are added here.</li><li>No thread is running any more, so this needs no lock: that is what the join guarantees.</li><li>The total is reduced to 0-360 degrees before it is printed.</li></ul></div></section>
+<section class="part"><pre>    long expected = start - days * PLANETS;
     printf(&quot;\nSun energy left: %ld (expected %ld)\n&quot;, sun_energy, expected);
     if (sun_energy == expected) {
         printf(&quot;Result: CORRECT\n&quot;);
@@ -190,19 +410,21 @@ int main(int argc, char *argv[]) {
     printf(&quot;Result: WRONG, %ld updates were lost (race condition)\n&quot;,
            sun_energy - expected);
     return 1;
-}</pre><div><h3>7. main: check the Sun</h3><ul><li>Compares the energy left with the expected 1000.</li><li>Equal means no update was lost.</li><li>Higher means some updates were overwritten: a race condition.</li></ul></div></section>
+}</pre><div><h3>13. Check the Sun</h3><ul><li><code>expected</code> is always 1,000, because the Sun started with exactly the energy the work needs plus 1,000.</li><li>Equal means no update was lost.</li><li>Higher means some updates were overwritten: a race condition, and the number of lost updates is printed.</li></ul></div></section>
 
 <h2 id="results">Real results from the C program</h2>
-<p>8 planets, 100,000 days, five runs of each mode on this computer. The correct answer is always 1,000.</p>
-<div class="scroll"><table><thead><tr><th>Run</th><th>With mutex</th><th>Without mutex</th><th>Updates lost without mutex</th></tr></thead><tbody><tr><td>1</td><td class="n">1,000</td><td class="n">623,703</td><td class="n">622,703</td></tr><tr><td>2</td><td class="n">1,000</td><td class="n">637,118</td><td class="n">636,118</td></tr><tr><td>3</td><td class="n">1,000</td><td class="n">624,097</td><td class="n">623,097</td></tr><tr><td>4</td><td class="n">1,000</td><td class="n">610,883</td><td class="n">609,883</td></tr><tr><td>5</td><td class="n">1,000</td><td class="n">634,457</td><td class="n">633,457</td></tr></tbody></table></div>
-<p style="margin-top:16px">With the mutex the answer is right every time. Without it the answer is wrong, and different on each run. The mutex has a cost: these runs took about 96 ms with it and 11 ms without it, because locking takes time and the planets wait for each other.</p>
+<p>8 threads and 1,000,000 days, which is 8,000,000 updates on the Sun. Five runs of each mode on this computer. The correct answer is always 1,000.</p>
+<div class="scroll"><table><thead><tr><th>Run</th><th>With mutex</th><th>Without mutex</th><th>Updates lost without mutex</th></tr></thead><tbody><tr><td>1</td><td class="n">1,000</td><td class="n">1,880,642</td><td class="n">1,879,642</td></tr><tr><td>2</td><td class="n">1,000</td><td class="n">2,300,487</td><td class="n">2,299,487</td></tr><tr><td>3</td><td class="n">1,000</td><td class="n">2,697,957</td><td class="n">2,696,957</td></tr><tr><td>4</td><td class="n">1,000</td><td class="n">3,359,698</td><td class="n">3,358,698</td></tr><tr><td>5</td><td class="n">1,000</td><td class="n">939,698</td><td class="n">938,698</td></tr></tbody></table></div>
+<p style="margin-top:16px">With the mutex the answer is right every time. Without it the answer is wrong, and different on each run. The mutex has a cost: these runs took about 135 ms with it and 43 ms without it, because the threads wait for each other. A fast wrong answer is worth nothing.</p>
 
 <h2>Run it yourself</h2>
 <pre>sudo apt install build-essential   # once, installs gcc and make
 make                               # build
-./planets                          # with mutex
-./planets 100000 unsafe            # without mutex
-make test                          # all tests</pre>
+./planets -d 100000 -t 4 -m safe   # with mutex
+./planets -d 1000000 -t 8 -m unsafe   # without mutex, shows the race
+./planets -f input.txt             # data from a file
+./planets -h                       # all the options
+make test                          # all 53 checks</pre>
 </main>
 <script>
 const P=[["Mercury","#b9b3a8",4],["Venus","#e8c789",6],["Earth","#6aa9f0",6.5],["Mars","#e2714d",5],["Jupiter","#d9a679",12],["Saturn","#e9d9a0",10],["Uranus","#8fdbe0",8],["Neptune","#5b7be8",8]];
