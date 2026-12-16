@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تقرير مشروع طاقة الشمس</title>
+<style>
+body{margin:0;background:#fff;color:#1c2233;font:18px/1.9 "Noto Naskh Arabic","Noto Sans Arabic","Segoe UI",Tahoma,system-ui,sans-serif}
+main{max-width:820px;margin:0 auto;padding:40px 20px 80px}
+h1{font-size:2rem;line-height:1.4;margin:0 0 8px}
+h2{font-size:1.4rem;margin:44px 0 8px;padding-bottom:4px;border-bottom:2px solid #f0b73e}
+h3{font-size:1.12rem;margin:30px 0 8px}pre{margin:0 0 14px}p{margin:0 0 12px}li{margin-bottom:6px}
+code{direction:ltr;unicode-bidi:isolate;font:.82em ui-monospace,"DejaVu Sans Mono",monospace;background:#f0f2f7;padding:2px 6px;border-radius:4px}
+pre{direction:ltr;text-align:left;background:#f0f2f7;border-radius:8px;padding:14px 16px;overflow-x:auto;font:14px/1.6 ui-monospace,"DejaVu Sans Mono",monospace}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:17px}
+th,td{text-align:right;padding:9px 0 9px 14px;border-bottom:1px solid #d9deea;vertical-align:top}
+a{color:#1d4fb8}
+@media print{main{padding:0}body{font-size:13pt}h2{break-after:avoid}pre,tr{break-inside:avoid}}
+</style>
+</head>
+<body><main>
+<h1>تقرير مشروع «طاقة الشمس»</h1>
+<p>محاكاة بسيطة للكواكب باستخدام <code>Pthreads</code> والقسم الحرج (<code>Critical Section</code>).</p>
+
+<h2>ملخص</h2>
+<p>كتبتُ برنامجًا بلغة C يمثّل كل كوكب فيه خيطًا (<code>thread</code>)، وتأخذ الكواكب كلها الطاقة من شمس واحدة مشتركة. عند حماية الشمس بقفل (<code>mutex</code>) كانت النتيجة صحيحة في 20 تشغيلًا من 20. وعند إزالة القفل كانت خاطئة في 20 تشغيلًا من 20.</p>
+
+<h2>فكرة المشروع</h2>
+<ul>
+<li>عدد الكواكب ثمانية، من عطارد إلى نبتون، وكل كوكب خيط مستقل.</li>
+<li>في كل يوم يتحرك الكوكب في مداره، ثم يأخذ وحدة طاقة واحدة من الشمس.</li>
+<li>حركة الكوكب تخصه وحده، لذلك تتحرك الكواكب معًا على التوازي.</li>
+<li>طاقة الشمس متغير مشترك، لذلك لا يُسمح إلا لكوكب واحد بتعديلها في اللحظة نفسها.</li>
+<li>في النهاية يرسل كل كوكب تحية إلى الكوكب التالي، كما في الكود الذي أرسلته.</li>
+</ul>
+
+<h2>المشكلة والحل</h2>
+<p><strong>المشكلة:</strong> أخذ الطاقة يتم في ثلاث خطوات: قراءة، ثم طرح، ثم كتابة. لنفرض أن الأرض قرأت 50، ثم قرأ المريخ 50 قبل أن تكتب الأرض. سيكتب كلاهما 49، مع أن الصحيح 48. ضاعت عملية طرح كاملة، وهذا ما يسمى حالة التسابق (<code>race condition</code>).</p>
+<p><strong>الحل:</strong> وضعتُ الخطوات الثلاث بين <code>pthread_mutex_lock</code> و<code>pthread_mutex_unlock</code>. إذا كان كوكب في الداخل، تنتظر بقية الكواكب حتى يخرج.</p>
+
+<h2>شرح أجزاء الكود</h2>
+<div class="scroll"><table>
+<tr><th>الجزء</th><th>وظيفته</th></tr>
+<tr><td>البيانات المشتركة</td><td>متغيرات عامة تراها كل الخيوط: طاقة الشمس <code>sun_energy</code>، والقفل <code>sun_lock</code>، والرسائل، والسيمافورات.</td></tr>
+<tr><td><code>take_energy()</code></td><td>القسم الحرج. يقفل، ثم يقرأ الطاقة ويطرح 1 ويكتب النتيجة، ثم يفتح القفل.</td></tr>
+<tr><td><code>planet()</code></td><td>الدالة التي ينفذها كل خيط. يحدد <code>rank</code> رقم الكوكب، والزاوية <code>angle</code> متغير خاص لا يحتاج إلى قفل.</td></tr>
+<tr><td>إرسال التحية</td><td>يكتب الكوكب رسالة لجاره ثم يستدعي <code>sem_post</code> ليخبره أنها جاهزة. وينتظر رسالته هو باستخدام <code>sem_wait</code>، فلا يقرأ رسالة فارغة.</td></tr>
+<tr><td><code>pthread_create</code></td><td>ينشئ خيطًا لكل كوكب.</td></tr>
+<tr><td><code>pthread_join</code></td><td>يجعل البرنامج الرئيسي ينتظر حتى تنتهي كل الكواكب.</td></tr>
+<tr><td>نهاية <code>main</code></td><td>تقارن الطاقة المتبقية بالقيمة المتوقعة (1000) وتطبع هل النتيجة صحيحة أم خاطئة.</td></tr>
+</table></div>
+<p style="margin-top:14px"><strong>الفرق بين الأداتين:</strong> القفل <code>mutex</code> يحمي البيانات، أما السيمافور <code>semaphore</code> هنا فينظم الترتيب: الكتابة أولًا ثم القراءة.</p>
+
+<h2>ما الذي قمتُ به</h2>
+<ol>
+<li><strong>البيئة:</strong> لم يكن مترجم <code>gcc</code> مثبتًا على الجهاز، وتثبيته يحتاج إلى كلمة مرورك. لذلك نزّلتُ نسخة من مستودعات Ubuntu الرسمية في مجلد مؤقت واستخدمتُها للبناء والاختبار، دون تغيير النظام.</li>
+<li><strong>البرنامج:</strong> كتبتُ <code>planets.c</code> وملف <code>Makefile</code>. تُرجم البرنامج دون أي تحذير.</li>
+<li><strong>الاختبار:</strong> كتبتُ <code>test.sh</code>، وفيه 7 اختبارات نجحت كلها.</li>
+<li><strong>فحص التسابق:</strong> استخدمتُ أداة <code>ThreadSanitizer</code>. لم تجد أي تسابق مع القفل، ووجدته بدون القفل داخل <code>take_energy()</code>.</li>
+<li><strong>العرض المرئي:</strong> أنشأتُ صفحة <a href="index.html"><code>index.html</code></a> التي تعرض الفكرة بالحركة وتشرح كل جزء من الكود.</li>
+</ol>
+
+<h2>النتائج</h2>
+<p>خمس مرات تشغيل لكل وضع، بثمانية كواكب و100,000 يوم. الطاقة الصحيحة المتبقية هي 1,000.</p>
+<div class="scroll"><table><tr><th>التشغيل</th><th>مع القفل</th><th>بدون القفل</th><th>العمليات الضائعة</th></tr>
+<tr><td>1</td><td class="n">1,000</td><td class="n">623,703</td><td class="n">622,703</td></tr><tr><td>2</td><td class="n">1,000</td><td class="n">637,118</td><td class="n">636,118</td></tr><tr><td>3</td><td class="n">1,000</td><td class="n">624,097</td><td class="n">623,097</td></tr><tr><td>4</td><td class="n">1,000</td><td class="n">610,883</td><td class="n">609,883</td></tr><tr><td>5</td><td class="n">1,000</td><td class="n">634,457</td><td class="n">633,457</td></tr></table></div>
+<p style="margin-top:14px">بدون القفل تكون النتيجة خاطئة وتختلف في كل مرة. وللقفل ثمن: استغرق التشغيل نحو 96 مللي ثانية معه، ونحو 11 بدونه، لأن الكواكب ينتظر بعضها بعضًا. لكن النتيجة السريعة الخاطئة لا فائدة منها.</p>
+
+<h2>طريقة التشغيل خطوة بخطوة</h2>
+<ol>
+<li><p>افتح الطرفية (<code>Terminal</code>) وادخل مجلد المشروع:</p>
+<pre>cd ~/P_Threads</pre></li>
+<li><p>تأكد من وجود المترجم:</p>
+<pre>gcc --version
+make --version</pre>
+<p>إذا ظهرت رسالة <code>not found</code> فثبّته مرة واحدة فقط:</p>
+<pre>sudo apt install build-essential</pre></li>
+<li><p>احذف النسخة القديمة وابنِ البرنامج من جديد:</p>
+<pre>make clean
+make</pre>
+<p>يجب أن ينتهي البناء دون أي تحذير، ويظهر ملف اسمه <code>planets</code>.</p></li>
+<li><p>شغّل البرنامج:</p>
+<pre>./planets</pre></li>
+</ol>
+<p>الشكل العام للأمر هو عدد الأيام ثم الوضع:</p>
+<pre>./planets [days] [safe|unsafe]</pre>
+<ul>
+<li><code>days</code>: عدد الأيام من 1 إلى 10,000,000. القيمة الافتراضية 100,000.</li>
+<li><code>safe</code>: مع القفل، وهو الوضع الافتراضي. <code>unsafe</code>: بدون القفل.</li>
+</ul>
+
+<h2>حالات اختبار يدوية</h2>
+<p>جرّب الحالات بالترتيب، وقارن ما يظهر لك بالنتيجة المتوقعة. النتائج هنا من تشغيل فعلي. قد يختلف ترتيب أسطر الرسائل عندك، وهذا طبيعي لأن الخيوط تعمل في الوقت نفسه.</p>
+
+<h3>الحالة 1: يوم واحد يمكن حسابه باليد</h3>
+<pre>./planets 1</pre>
+<ul>
+<li><strong>الحساب:</strong> طاقة البداية = 8 كواكب × 1 يوم + 1000 = 1008. يأخذ كل كوكب وحدة واحدة، فيبقى 1000.</li>
+<li><strong>زاوية عطارد:</strong> 360 ÷ 88 ≈ 4 درجات. <strong>زاوية الأرض:</strong> 360 ÷ 365 ≈ 1 درجة.</li>
+</ul>
+<pre>Mode: SAFE (mutex) | Planets: 8 | Days: 1 | Sun energy: 1008
+
+Venus    received &gt; Hello Venus, I am Mercury at 4 degrees
+Mars     received &gt; Hello Mars, I am Earth at 1 degrees
+... (8 messages in total)
+
+Sun energy left: 1000 (expected 1000)
+Result: CORRECT</pre>
+
+<h3>الحالة 2: سنة أرضية كاملة</h3>
+<pre>./planets 365</pre>
+<ul>
+<li><strong>المتوقع:</strong> تكمل الأرض دورة كاملة، فتظهر زاويتها 360 درجة، أي نقطة البداية نفسها.</li>
+<li><strong>تحقق أيضًا:</strong> عدد الرسائل 8، ورسالة المريخ تأتي من الأرض، ورسالة عطارد تأتي من نبتون لأن الحلقة مغلقة.</li>
+</ul>
+<pre>Mars     received &gt; Hello Mars, I am Earth at 360 degrees
+Mercury  received &gt; Hello Mercury, I am Neptune at 2 degrees
+
+Sun energy left: 1000 (expected 1000)
+Result: CORRECT</pre>
+
+<h3>الحالة 3: عمل كثير مع القفل</h3>
+<pre>./planets 100000 safe</pre>
+<ul>
+<li><strong>المتوقع:</strong> يبقى 1000 بالضبط. كرر الأمر عدة مرات، ويجب أن تكون النتيجة <code>CORRECT</code> في كل مرة.</li>
+</ul>
+<pre>Sun energy left: 1000 (expected 1000)
+Result: CORRECT</pre>
+
+<h3>الحالة 4: العمل نفسه بدون القفل</h3>
+<pre>./planets 100000 unsafe</pre>
+<ul>
+<li><strong>المتوقع:</strong> نتيجة خاطئة <code>WRONG</code>. شغّل الأمر مرتين وستجد رقمًا مختلفًا كل مرة. هذا الخطأ مقصود لإظهار حالة التسابق.</li>
+</ul>
+<pre>Sun energy left: 668839 (expected 1000)
+Result: WRONG, 667839 updates were lost (race condition)
+
+Sun energy left: 676363 (expected 1000)
+Result: WRONG, 675363 updates were lost (race condition)</pre>
+
+<h3>الحالة 5: الخطأ الذي يختبئ</h3>
+<pre>./planets 10 unsafe</pre>
+<ul>
+<li><strong>المتوقع:</strong> غالبًا <code>CORRECT</code> رغم عدم وجود القفل. عند تشغيله 50 مرة كانت النتيجة صحيحة في 49 منها.</li>
+<li><strong>السبب:</strong> العمل قليل جدًا، فينتهي كل خيط غالبًا قبل أن يتداخل مع غيره.</li>
+<li><strong>الدرس:</strong> نجاح البرنامج مرة لا يعني أنه آمن. القفل ضروري حتى لو لم يظهر الخطأ.</li>
+</ul>
+
+<h3>الحالة 6: إدخال غير صحيح</h3>
+<pre>./planets 0
+./planets abc</pre>
+<ul>
+<li><strong>المتوقع:</strong> يرفض البرنامج الإدخال ويعرض طريقة الاستخدام.</li>
+</ul>
+<pre>Usage: ./planets [days 1-10000000] [safe|unsafe]</pre>
+
+<h3>جدول المراجعة</h3>
+<div class="scroll"><table>
+<tr><th>الحالة</th><th>الأمر</th><th>ما يجب أن تراه</th><th>نجحت؟</th></tr>
+<tr><td>1</td><td><code>./planets 1</code></td><td>البداية 1008 والمتبقي 1000</td><td>☐</td></tr>
+<tr><td>2</td><td><code>./planets 365</code></td><td>الأرض عند 360 درجة، و8 رسائل</td><td>☐</td></tr>
+<tr><td>3</td><td><code>./planets 100000 safe</code></td><td><code>CORRECT</code> دائمًا</td><td>☐</td></tr>
+<tr><td>4</td><td><code>./planets 100000 unsafe</code></td><td><code>WRONG</code> ورقم مختلف كل مرة</td><td>☐</td></tr>
+<tr><td>5</td><td><code>./planets 10 unsafe</code></td><td>غالبًا <code>CORRECT</code> بالمصادفة</td><td>☐</td></tr>
+<tr><td>6</td><td><code>./planets 0</code></td><td>رسالة <code>Usage</code></td><td>☐</td></tr>
+</table></div>
+
+<h3>الاختبار التلقائي</h3>
+<p>بعد التجربة اليدوية، شغّل كل الاختبارات بأمر واحد:</p>
+<pre>make test</pre>
+<p>يجب أن يكون السطر الأخير <code>7 passed, 0 failed</code>.</p>
+
+<h2>حدود المشروع</h2>
+<ul>
+<li>مدة سنة كل كوكب حقيقية تقريبًا، لكن المدارات دائرية وتبدأ كلها من الزاوية صفر. الهدف تعليم الخيوط، وليس الدقة الفلكية.</li>
+<li>الحركة في صفحة <code>index.html</code> نموذج مبطّأ بخمسة أيام لكل كوكب، وليست اتصالًا مباشرًا ببرنامج C.</li>
+</ul>
+
+<h2>الخلاصة</h2>
+<p>أي متغير يعدّله أكثر من خيط يحتاج إلى حماية. اجعل القسم الحرج قصيرًا، واترك العمل الخاص خارجه ليُنفَّذ على التوازي.</p>
+</main></body></html>
