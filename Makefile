@@ -1,20 +1,26 @@
-CC = gcc
-CFLAGS = -Wall -Wextra
+CC      = gcc
+# No -O on purpose: with optimisation the compiler may turn the
+# read/change/write in take_energy() into a single subtraction,
+# and then the race in "unsafe" mode would disappear.
+CFLAGS  = -Wall -Wextra
+TARGET  = planets
 
-planets: planets.c
-	$(CC) $(CFLAGS) -o planets planets.c -pthread
+all: $(TARGET)
 
-run: planets
-	./planets
+$(TARGET): planets.c
+	$(CC) $(CFLAGS) -o $(TARGET) planets.c -pthread
+
+run: $(TARGET)
+	./planets -d 100000 -t 4 -m safe
 
 # The unsafe run is expected to finish with a wrong result
-unsafe: planets
-	-./planets 100000 unsafe
+unsafe: $(TARGET)
+	-./planets -d 1000000 -t 8 -m unsafe
 
-test: planets
+test: $(TARGET)
 	bash test.sh
 
 clean:
-	rm -f planets
+	rm -f $(TARGET)
 
-.PHONY: run unsafe test clean
+.PHONY: all run unsafe test clean
