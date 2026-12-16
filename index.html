@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Solar Energy: planets as threads</title>
+<title>Planet Shield: a parallel meteor shower</title>
 <style>
 :root{color-scheme:dark;--bg:#0e1424;--panel:#161e33;--line:#2b3655;--text:#ece7da;--dim:#a9b1c6;--sun:#f5bd4a;--ok:#6fd0b0;--bad:#ff8a70;
 --mono:ui-monospace,"DejaVu Sans Mono",Menlo,Consolas,monospace}
@@ -38,6 +38,7 @@ canvas{width:100%;aspect-ratio:1;display:block;border-radius:12px;background:#09
 .threads li{display:flex;align-items:center;gap:8px}
 .threads i{width:11px;height:11px;border-radius:50%;flex:none}
 .threads span{margin-left:auto;color:var(--dim)}
+.threads em{font-style:normal;font-variant-numeric:tabular-nums;color:var(--dim)}
 #say{min-height:3.2em;margin:0}
 .ok{color:var(--ok)}.bad{color:var(--bad)}
 .part{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr);gap:24px;padding:26px 0;border-top:1px solid var(--line)}
@@ -55,12 +56,15 @@ a{color:var(--sun)}
 </head>
 <body>
 <main>
-<h1>Eight planets, one Sun</h1>
-<p>Every planet is a <strong>thread</strong>. Each day it moves along its own orbit, then takes 1 unit of energy from the Sun. The Sun is <strong>shared</strong>, so only one planet may touch it at a time. That short moment is the <strong>critical section</strong>.</p>
+<h1>Planet Shield</h1>
+<p>Meteors fly near a planet and gravity bends their paths. <strong>Threads share the meteors</strong> between them. Every meteor that hits adds damage to <strong>one shield</strong>, and all threads write to it. That short update is the <strong>critical section</strong>.</p>
 
 <div class="bar">
   <button id="safe" aria-pressed="true">With mutex</button>
   <button id="unsafe" aria-pressed="false">Without mutex</button>
+  <span class="gap"></span>
+  <select id="n" aria-label="Number of meteors"><option value="10">10 meteors</option><option value="30" selected>30 meteors</option><option value="50">50 meteors</option></select>
+  <select id="t" aria-label="Number of threads"><option value="1">1 thread</option><option value="2">2 threads</option><option value="4" selected>4 threads</option><option value="8">8 threads</option></select>
   <span class="gap"></span>
   <button id="pause">Pause</button>
   <button id="again">Restart</button>
@@ -68,228 +72,322 @@ a{color:var(--sun)}
 </div>
 
 <div class="sim">
-  <canvas id="c" role="img" aria-label="Planets orbiting the Sun. A beam connects a planet to the Sun while it is in the critical section."></canvas>
+  <canvas id="c" role="img" aria-label="Meteors flying towards a planet. Each colour is one thread. A meteor that hits stays on the shield while its thread updates the damage."></canvas>
   <div>
     <div class="box nums">
-      <div><b id="nSun"></b><span>Sun energy</span></div>
-      <div><b id="nExp"></b><span>Correct value</span></div>
-      <div><b id="nLost"></b><span>Lost updates</span></div>
+      <div><b id="nShared"></b><span>Shield damage</span></div>
+      <div><b id="nTrue"></b><span>Correct value</span></div>
+      <div><b id="nLost"></b><span>Lost damage</span></div>
     </div>
     <div class="box">
-      <h3>Who is on which line now?</h3>
+      <h3>Which thread is on which step?</h3>
       <ul class="live" id="live">
-        <li data-l="lock"><span>pthread_mutex_lock(&amp;sun_lock);</span><span class="who"></span></li>
-        <li data-l="read"><span>long energy = sun_energy;</span><span class="who"></span></li>
-        <li data-l="change"><span>energy = energy - 1;</span><span class="who"></span></li>
-        <li data-l="write"><span>sun_energy = energy;</span><span class="who"></span></li>
-        <li data-l="unlock"><span>pthread_mutex_unlock(&amp;sun_lock);</span><span class="who"></span></li>
+        <li data-l="lock"><span>lock(&amp;shield_lock)</span><span class="who"></span></li>
+        <li data-l="read"><span>read  shield_damage</span><span class="who"></span></li>
+        <li data-l="add"><span>add   power</span><span class="who"></span></li>
+        <li data-l="write"><span>write shield_damage</span><span class="who"></span></li>
+        <li data-l="unlock"><span>unlock(&amp;shield_lock)</span><span class="who"></span></li>
       </ul>
     </div>
-    <div class="box"><ul class="threads" id="threads"></ul></div>
+    <div class="box"><h3 id="div"></h3><ul class="threads" id="threads"></ul></div>
     <div class="box"><p id="say" aria-live="polite"></p></div>
   </div>
 </div>
-<p class="dim" style="margin-top:14px">This animation is a slowed-down model of <code>planets.c</code> with 5 days per planet. The real program's results are <a href="#results">below</a>.</p>
+<p class="dim" style="margin-top:14px">This animation is a slowed-down model of <code>program.c</code> with few meteors and a larger planet. The real program's results are <a href="#results">below</a>.</p>
 
 <h2>The problem and the solution</h2>
 <div class="two">
-  <div class="box"><h3 class="bad">Problem: race condition</h3><p>Earth reads 50. Mars also reads 50 before Earth writes. Both calculate 49 and both write 49.</p><p>Two units were taken, but the Sun lost only one. One update disappeared.</p></div>
-  <div class="box"><h3 class="ok">Solution: mutex</h3><p>Earth locks, reads 50, writes 49, and unlocks. Mars waits at the lock, then reads 49 and writes 48.</p><p>Two units were taken and the Sun lost two. Nothing disappeared.</p></div>
+  <div class="box"><h3 class="bad">Problem: race condition</h3><p>The damage is 50. Thread 0 reads 50. Thread 1 also reads 50 before Thread 0 writes. One adds 4 and writes 54. The other adds 6 and writes 56.</p><p>The damage should be 60. The 4 is lost.</p></div>
+  <div class="box"><h3 class="ok">Solution: mutex</h3><p>Thread 0 locks, reads 50, writes 54, and unlocks. Thread 1 waits at the lock, then reads 54 and writes 60.</p><p>Both hits are counted.</p></div>
 </div>
 
+<h2>How the work is divided</h2>
+<p>Every thread gets <code>base = n / t</code> meteors. If some are left over, the first <code>remainder = n % t</code> threads take one extra each. Two threads never differ by more than one meteor.</p>
+<div class="scroll"><table><thead><tr><th>Meteors</th><th>Threads</th><th>Base</th><th>Remainder</th><th>Division</th></tr></thead><tbody>
+<tr><td>10</td><td>3</td><td>3</td><td>1</td><td>4, 3, 3</td></tr>
+<tr><td>12</td><td>4</td><td>3</td><td>0</td><td>3, 3, 3, 3</td></tr>
+<tr><td>3</td><td>5</td><td>0</td><td>3</td><td>1, 1, 1, 0, 0</td></tr>
+</tbody></table></div>
+
 <h2>The code, part by part</h2>
-<p class="dim">This is the complete <code>planets.c</code>, apart from its opening comment.</p>
+<p class="dim">This is the complete <code>program.c</code>, apart from its opening comment.</p>
 
 <section class="part"><pre>#include &lt;stdio.h&gt;
 #include &lt;stdlib.h&gt;
 #include &lt;string.h&gt;
+#include &lt;math.h&gt;
+#include &lt;time.h&gt;
 #include &lt;pthread.h&gt;
-#include &lt;semaphore.h&gt;</pre><div><h3>Libraries</h3><ul><li><code>pthread.h</code> gives us threads and the mutex.</li><li><code>semaphore.h</code> gives us semaphores.</li><li>The others are for printing, reading numbers and comparing text.</li></ul></div></section>
-<section class="part"><pre>/* ---------- 1. Shared data (all threads can see it) ---------- */
-#define PLANETS 8
-#define MSG_MAX 100
 
-const char  *name[PLANETS] = {&quot;Mercury&quot;, &quot;Venus&quot;,  &quot;Earth&quot;,  &quot;Mars&quot;,
-                              &quot;Jupiter&quot;, &quot;Saturn&quot;, &quot;Uranus&quot;, &quot;Neptune&quot;};
-const double year[PLANETS] = {88, 225, 365, 687, 4333, 10759, 30687, 60190};
+/* Rules of the simulation (not the size of the data) */
+#define PLANET_RADIUS  1.0
+#define START_DISTANCE 10.0
+#define GRAVITY        0.5
+#define TIME_STEP      0.1
+#define MAX_STEPS      200
+#define PI             3.14159265358979
 
-long days = 100000;          /* how many days to simulate            */
-int  safe = 1;               /* 1 = use the mutex, 0 = no protection */
+typedef struct {
+    double x, y;      /* position, the planet is at (0, 0)  */
+    double vx, vy;    /* speed                              */
+    int    power;     /* damage if it hits the shield       */
+} Meteor;
 
-long            sun_energy;  /* THE shared variable                  */
-pthread_mutex_t sun_lock = PTHREAD_MUTEX_INITIALIZER;
+typedef struct {
+    int  id;          /* thread number                      */
+    long first;       /* index of its first meteor          */
+    long count;       /* how many meteors it must simulate  */
+    long my_damage;   /* private result, used for checking  */
+    long my_hits;
+} ThreadData;</pre><div><h3>Libraries, rules and data types</h3><ul><li><code>pthread.h</code> gives us threads and the mutex. <code>math.h</code> gives us <code>sqrt</code>, <code>sin</code> and <code>cos</code>. <code>time.h</code> measures the time.</li><li>The <code>#define</code> values are the rules of the simulation. The number of meteors and threads is not here, because it is read at run time.</li><li><code>Meteor</code> is one meteor: position, speed and power.</li><li><code>ThreadData</code> tells a thread which meteors are its own, and keeps its private result.</li></ul></div></section>
+<section class="part"><pre>/* ---------- Shared data ---------- */
+Meteor *meteors;             /* each thread uses only its own part     */
+long    shield_damage = 0;   /* SHARED: every thread writes to it      */
+long    hit_count     = 0;   /* SHARED: every thread writes to it      */
+int     use_lock      = 1;   /* 1 = mutex on, 0 = mutex off (the race) */
+pthread_mutex_t shield_lock = PTHREAD_MUTEX_INITIALIZER;</pre><div><h3>Shared data</h3><ul><li><code>shield_damage</code> and <code>hit_count</code> are written by every thread, so they need protection.</li><li><code>meteors</code> is only read by the threads, so it is safe.</li><li><code>shield_lock</code> is the mutex.</li><li><code>use_lock</code> switches the mutex on or off.</li></ul></div></section>
+<section class="part"><pre>/* Random number between low and high. Only main uses it. */
+double random_between(double low, double high) {
+    return low + (high - low) * rand() / RAND_MAX;
+}
 
-char  messages[PLANETS][MSG_MAX];
-sem_t semaphores[PLANETS];</pre><div><h3>1. Shared data</h3><ul><li>Global variables are visible to every thread.</li><li><code>year</code> is the length of each planet's year in Earth days.</li><li><code>sun_energy</code> is the variable all planets fight over.</li><li><code>sun_lock</code> is the mutex that protects it.</li><li><code>messages</code> and <code>semaphores</code> have one place per planet, as in the original example.</li></ul></div></section>
-<section class="part"><pre>/* ---------- 2. Critical section ---------- */
-void take_energy(void) {
-    if (safe) pthread_mutex_lock(&amp;sun_lock);
+/* Put every meteor on a circle around the planet, flying roughly inwards. */
+void create_meteors(long n) {
+    srand(42);   /* fixed seed: the same input always gives the same meteors */
+    for (long i = 0; i &lt; n; i++) {
+        double place     = random_between(0, 2 * PI);
+        double direction = place + PI + random_between(-0.3, 0.3);
+        double speed     = random_between(0.8, 1.5);
 
-    long energy = sun_energy;   /* read   */
-    energy = energy - 1;        /* change */
-    sun_energy = energy;        /* write  */
+        meteors[i].x     = START_DISTANCE * cos(place);
+        meteors[i].y     = START_DISTANCE * sin(place);
+        meteors[i].vx    = speed * cos(direction);
+        meteors[i].vy    = speed * sin(direction);
+        meteors[i].power = 1 + rand() % 10;
+    }
+}</pre><div><h3>Creating the meteors</h3><ul><li><code>main</code> does this alone, before any thread starts.</li><li>Each meteor starts on a circle around the planet and flies roughly towards it.</li><li>The fixed seed gives the same meteors every time, so we can compare runs.</li></ul></div></section>
+<section class="part"><pre>/* Move one meteor step by step. Return 1 if it hits the planet, else 0. */
+int simulate(Meteor m) {   /* m is a copy, so this is private work */
+    for (int step = 0; step &lt; MAX_STEPS; step++) {
+        double distance = sqrt(m.x * m.x + m.y * m.y);
+        if (distance &lt;= PLANET_RADIUS) return 1;
 
-    if (safe) pthread_mutex_unlock(&amp;sun_lock);
-}</pre><div><h3>2. Critical section</h3><ul><li><code>lock</code>: enter, or wait if another planet is inside.</li><li>Read, change, write: three steps that must not be mixed with another thread's steps.</li><li><code>unlock</code>: leave and let the next planet in.</li><li><code>if (safe)</code> lets us switch the mutex off to see the problem.</li></ul></div></section>
-<section class="part"><pre>/* ---------- 3. The life of one planet (thread function) ---------- */
-void *planet(void *rank) {
-    long   me    = (long)rank;
-    long   next  = (me + 1) % PLANETS;
-    double angle = 0;           /* private: every thread has its own */
+        /* gravity pulls the meteor towards the planet */
+        double pull = GRAVITY / (distance * distance * distance);
+        m.vx -= pull * m.x * TIME_STEP;
+        m.vy -= pull * m.y * TIME_STEP;
+        m.x  += m.vx * TIME_STEP;
+        m.y  += m.vy * TIME_STEP;
+    }
+    return 0;
+}</pre><div><h3>Simulating one meteor</h3><ul><li>This is the heavy work, and it runs in parallel.</li><li>In each step, gravity changes the speed, then the speed changes the position.</li><li>It returns 1 for a hit and 0 for a miss.</li><li><code>m</code> is a private copy, so no lock is needed.</li></ul></div></section>
+<section class="part"><pre>/* ---------- Thread function ---------- */
+void *defend(void *arg) {
+    ThreadData *data = (ThreadData *)arg;
+    long damage = 0, hits = 0;   /* private to this thread */
 
-    for (long d = 0; d &lt; days; d++) {
-        angle += 360.0 / year[me];
-        if (angle &gt;= 360.0) angle -= 360.0;
-        take_energy();
-    }</pre><div><h3>3. The life of one planet</h3><ul><li>All 8 threads run this same function. <code>rank</code> tells each one which planet it is.</li><li><code>angle</code> is a local variable, so it is private. Moving needs no lock and runs in parallel.</li><li>Only <code>take_energy()</code> touches shared data, so the locked part stays very short.</li></ul></div></section>
-<section class="part"><pre>    /* ---------- 4. Greet the next planet (semaphores) ---------- */
-    snprintf(messages[next], MSG_MAX, &quot;Hello %s, I am %s at %.0f degrees&quot;,
-             name[next], name[me], angle);
-    sem_post(&amp;semaphores[next]);    /* &quot;your message is ready&quot;     */
+    for (long i = data-&gt;first; i &lt; data-&gt;first + data-&gt;count; i++) {
+        if (!simulate(meteors[i])) continue;   /* missed the planet */
 
-    sem_wait(&amp;semaphores[me]);      /* wait until mine is ready    */
-    printf(&quot;%-8s received &gt; %s\n&quot;, name[me], messages[me]);
-    return NULL;
-}</pre><div><h3>4. Greeting the neighbour</h3><ul><li>Each planet writes a message for the next one. Neptune writes to Mercury, which closes the ring.</li><li><code>sem_post</code> says "your message is ready".</li><li><code>sem_wait</code> sleeps until my own message is ready, so nobody reads an empty message.</li><li>A mutex protects data. A semaphore here controls <em>order</em>.</li></ul></div></section>
-<section class="part"><pre>/* ---------- 5. main: create the planets, wait, check the Sun ---------- */
-int main(int argc, char *argv[]) {
-    pthread_t threads[PLANETS];
+        damage += meteors[i].power;
+        hits++;
 
-    if (argc &gt; 1) days = strtol(argv[1], NULL, 10);
-    if (argc &gt; 2) safe = strcmp(argv[2], &quot;unsafe&quot;) != 0;
-    if (days &lt; 1 || days &gt; 10000000) {
-        fprintf(stderr, &quot;Usage: %s [days 1-10000000] [safe|unsafe]\n&quot;, argv[0]);
-        return 2;
+        if (use_lock) pthread_mutex_lock(&amp;shield_lock);
+        /* ===== CRITICAL SECTION ===== */
+        shield_damage = shield_damage + meteors[i].power;
+        hit_count     = hit_count + 1;
+        /* ===== END CRITICAL SECTION ===== */
+        if (use_lock) pthread_mutex_unlock(&amp;shield_lock);
     }
 
-    long start = PLANETS * days + 1000;   /* 1000 units must remain */
-    sun_energy = start;
-    printf(&quot;Mode: %s | Planets: %d | Days: %ld | Sun energy: %ld\n\n&quot;,
-           safe ? &quot;SAFE (mutex)&quot; : &quot;UNSAFE (no mutex)&quot;, PLANETS, days, start);</pre><div><h3>5. main: settings</h3><ul><li>Reads the number of days and the mode from the command line.</li><li>Refuses wrong input.</li><li>Gives the Sun exactly enough energy for 1000 units to remain. This makes the result easy to check.</li></ul></div></section>
-<section class="part"><pre>    for (long i = 0; i &lt; PLANETS; i++)
-        sem_init(&amp;semaphores[i], 0, 0);
+    data-&gt;my_damage = damage;
+    data-&gt;my_hits   = hits;
+    return NULL;
+}</pre><div><h3>The thread function and the critical section</h3><ul><li>The loop covers only this thread's meteors.</li><li><code>damage</code> and <code>hits</code> are private, so they are always right.</li><li><code>lock</code>: enter, or wait if another thread is inside.</li><li>The two marked lines are the critical section.</li><li><code>unlock</code>: let the next thread in.</li><li>The simulation stays outside the lock, so threads rarely wait.</li></ul></div></section>
+<section class="part"><pre>/* Read a whole number &gt;= 1. Return -1 if the text is not valid. */
+long read_number(const char *text) {
+    char *end;
+    long value = strtol(text, &amp;end, 10);
+    if (*text == &#x27;\0&#x27; || *end != &#x27;\0&#x27; || value &lt; 1) return -1;
+    return value;
+}
 
-    for (long i = 0; i &lt; PLANETS; i++)
-        if (pthread_create(&amp;threads[i], NULL, planet, (void *)i) != 0) {
+int main(int argc, char *argv[]) {
+    /* ---------- 1. Read the input ---------- */
+    long n = -1, t = -1;
+    if (argc == 3 || argc == 4) {
+        n = read_number(argv[1]);
+        t = read_number(argv[2]);
+    }
+    if (argc == 4) {
+        if (strcmp(argv[3], &quot;nolock&quot;) == 0)    use_lock = 0;
+        else if (strcmp(argv[3], &quot;lock&quot;) != 0) n = -1;   /* unknown word */
+    }
+    if (n &lt; 1 || n &gt; 100000000 || t &lt; 1 || t &gt; 1024) {
+        fprintf(stderr, &quot;Usage: %s &lt;meteors 1-100000000&gt; &lt;threads 1-1024&gt; &quot;
+                        &quot;[lock|nolock]\n&quot;, argv[0]);
+        return 2;
+    }</pre><div><h3>1. Reading the input</h3><ul><li><code>read_number</code> accepts only whole numbers from 1 up. It refuses text such as <code>4x</code>.</li><li>The sizes come from the command line.</li><li>Wrong input prints the usage line and stops.</li></ul></div></section>
+<section class="part"><pre>    /* ---------- 2. Create the data ---------- */
+    meteors = malloc(n * sizeof(Meteor));
+    pthread_t  *threads = malloc(t * sizeof(pthread_t));
+    ThreadData *data    = malloc(t * sizeof(ThreadData));
+    if (meteors == NULL || threads == NULL || data == NULL) {
+        fprintf(stderr, &quot;Not enough memory\n&quot;);
+        return 2;
+    }
+    create_meteors(n);
+    printf(&quot;Meteors: %ld | Threads: %ld | Mutex: %s\n\n&quot;,
+           n, t, use_lock ? &quot;ON&quot; : &quot;OFF&quot;);</pre><div><h3>2. Creating the data</h3><ul><li><code>malloc</code> reserves exactly the memory this input needs.</li><li>If there is not enough memory, the program stops safely.</li></ul></div></section>
+<section class="part"><pre>    /* ---------- 3. Divide the work: base + remainder ---------- */
+    long base      = n / t;   /* every thread gets at least this many    */
+    long remainder = n % t;   /* the first threads take one extra each   */
+    long next      = 0;       /* first meteor that has no owner yet      */
+
+    printf(&quot;Workload division (base = %ld, remainder = %ld):\n&quot;,
+           base, remainder);
+    for (long i = 0; i &lt; t; i++) {
+        data[i].id    = (int)i;
+        data[i].first = next;
+        data[i].count = base + (i &lt; remainder ? 1 : 0);
+        next += data[i].count;
+        printf(&quot;  Thread %d: %ld meteors, starting at index %ld\n&quot;,
+               data[i].id, data[i].count, data[i].first);
+    }</pre><div><h3>3. Dividing the work</h3><ul><li><code>next</code> is the first meteor without an owner.</li><li>Each thread gets <code>base</code> meteors, plus one if its number is less than <code>remainder</code>.</li><li>The division is printed on every run.</li></ul></div></section>
+<section class="part"><pre>    /* ---------- 4. Run the threads and measure the time ---------- */
+    struct timespec start, stop;
+    clock_gettime(CLOCK_MONOTONIC, &amp;start);
+
+    for (long i = 0; i &lt; t; i++) {
+        if (pthread_create(&amp;threads[i], NULL, defend, &amp;data[i]) != 0) {
             fprintf(stderr, &quot;Could not create thread %ld\n&quot;, i);
             return 2;
         }
-
-    for (long i = 0; i &lt; PLANETS; i++)
+    }
+    for (long i = 0; i &lt; t; i++)
         pthread_join(threads[i], NULL);
 
-    for (long i = 0; i &lt; PLANETS; i++)
-        sem_destroy(&amp;semaphores[i]);
-    pthread_mutex_destroy(&amp;sun_lock);</pre><div><h3>6. main: create and wait</h3><ul><li><code>sem_init(..., 0, 0)</code>: each semaphore starts at 0, meaning "no message yet".</li><li><code>pthread_create</code> starts one thread per planet and passes its number.</li><li><code>pthread_join</code> waits for every planet to finish.</li><li>Then the semaphores and the mutex are destroyed.</li></ul></div></section>
-<section class="part"><pre>    long expected = start - PLANETS * days;
-    printf(&quot;\nSun energy left: %ld (expected %ld)\n&quot;, sun_energy, expected);
-    if (sun_energy == expected) {
-        printf(&quot;Result: CORRECT\n&quot;);
-        return 0;
+    clock_gettime(CLOCK_MONOTONIC, &amp;stop);
+    double ms = (stop.tv_sec - start.tv_sec) * 1000.0
+              + (stop.tv_nsec - start.tv_nsec) / 1000000.0;</pre><div><h3>4. Running the threads</h3><ul><li><code>pthread_create</code> starts each thread with its own <code>data[i]</code>.</li><li><code>pthread_join</code> waits for all of them.</li><li>The clock measures only the parallel part.</li></ul></div></section>
+<section class="part"><pre>    /* ---------- 5. Compare the shared result with the correct one ----- */
+    /* The private results cannot have a race, so their sum is correct.    */
+    long correct_damage = 0, correct_hits = 0;
+    for (long i = 0; i &lt; t; i++) {
+        correct_damage += data[i].my_damage;
+        correct_hits   += data[i].my_hits;
     }
-    printf(&quot;Result: WRONG, %ld updates were lost (race condition)\n&quot;,
-           sun_energy - expected);
-    return 1;
-}</pre><div><h3>7. main: check the Sun</h3><ul><li>Compares the energy left with the expected 1000.</li><li>Equal means no update was lost.</li><li>Higher means some updates were overwritten: a race condition.</li></ul></div></section>
+
+    printf(&quot;\nHits:          %ld (correct: %ld)\n&quot;, hit_count, correct_hits);
+    printf(&quot;Shield damage: %ld (correct: %ld)\n&quot;, shield_damage, correct_damage);
+    printf(&quot;Time:          %.1f ms\n&quot;, ms);
+
+    int ok = (shield_damage == correct_damage &amp;&amp; hit_count == correct_hits);
+    if (ok) printf(&quot;Result:        CORRECT\n&quot;);
+    else    printf(&quot;Result:        WRONG (race condition)\n&quot;);
+
+    /* ---------- 6. Clean up ---------- */
+    pthread_mutex_destroy(&amp;shield_lock);
+    free(meteors);
+    free(threads);
+    free(data);
+    return ok ? 0 : 1;
+}</pre><div><h3>5 and 6. Checking and cleaning up</h3><ul><li>The sum of the private results is the correct answer.</li><li>If the shared values are equal to it, nothing was lost.</li><li>Then the mutex is destroyed and the memory is freed.</li></ul></div></section>
 
 <h2 id="results">Real results from the C program</h2>
-<p>8 planets, 100,000 days, five runs of each mode on this computer. The correct answer is always 1,000.</p>
-<div class="scroll"><table><thead><tr><th>Run</th><th>With mutex</th><th>Without mutex</th><th>Updates lost without mutex</th></tr></thead><tbody><tr><td>1</td><td class="n">1,000</td><td class="n">623,703</td><td class="n">622,703</td></tr><tr><td>2</td><td class="n">1,000</td><td class="n">637,118</td><td class="n">636,118</td></tr><tr><td>3</td><td class="n">1,000</td><td class="n">624,097</td><td class="n">623,097</td></tr><tr><td>4</td><td class="n">1,000</td><td class="n">610,883</td><td class="n">609,883</td></tr><tr><td>5</td><td class="n">1,000</td><td class="n">634,457</td><td class="n">633,457</td></tr></tbody></table></div>
-<p style="margin-top:16px">With the mutex the answer is right every time. Without it the answer is wrong, and different on each run. The mutex has a cost: these runs took about 96 ms with it and 11 ms without it, because locking takes time and the planets wait for each other.</p>
+<p>1,000,000 meteors and 4 threads. With the mutex the damage is always 2,427,303. These are five runs without it.</p>
+<div class="scroll"><table><thead><tr><th>Run</th><th>With mutex</th><th>Without mutex</th><th>Damage lost without mutex</th></tr></thead><tbody><tr><td>1</td><td class="n">2,427,303</td><td class="n">2,413,315</td><td class="n">13,988</td></tr><tr><td>2</td><td class="n">2,427,303</td><td class="n">2,413,744</td><td class="n">13,559</td></tr><tr><td>3</td><td class="n">2,427,303</td><td class="n">2,414,994</td><td class="n">12,309</td></tr><tr><td>4</td><td class="n">2,427,303</td><td class="n">2,413,258</td><td class="n">14,045</td></tr><tr><td>5</td><td class="n">2,427,303</td><td class="n">2,413,217</td><td class="n">14,086</td></tr></tbody></table></div>
+<p style="margin-top:28px">More threads finish faster, with the same correct result. One run each, with the mutex, on a computer with 8 logical cores:</p>
+<div class="scroll"><table><thead><tr><th>Threads</th><th>Time</th><th>Speedup</th></tr></thead><tbody><tr><td>1</td><td class="n">5,285 ms</td><td class="n">1.0×</td></tr><tr><td>2</td><td class="n">2,702 ms</td><td class="n">2.0×</td></tr><tr><td>4</td><td class="n">1,417 ms</td><td class="n">3.7×</td></tr><tr><td>8</td><td class="n">1,062 ms</td><td class="n">5.0×</td></tr></tbody></table></div>
 
 <h2>Run it yourself</h2>
-<pre>sudo apt install build-essential   # once, installs gcc and make
-make                               # build
-./planets                          # with mutex
-./planets 100000 unsafe            # without mutex
-make test                          # all tests</pre>
+<pre>cd ~/P_Threads/planet_shield
+make                             # build
+./program 10 3                   # 10 meteors, 3 threads
+./program 1000000 4 lock         # with mutex
+./program 1000000 4 nolock       # without mutex
+make test                        # all tests</pre>
 </main>
 <script>
-const P=[["Mercury","#b9b3a8",4],["Venus","#e8c789",6],["Earth","#6aa9f0",6.5],["Mars","#e2714d",5],["Jupiter","#d9a679",12],["Saturn","#e9d9a0",10],["Uranus","#8fdbe0",8],["Neptune","#5b7be8",8]];
-const DAYS=5,START=P.length*DAYS+10,STEP=180;
+const COL=["#f5bd4a","#6aa9f0","#6fd0b0","#e88bb5","#b79cf2","#b8d66a","#f09a5e","#8fdbe0"];
 const $=id=>document.getElementById(id),cv=$("c"),g=cv.getContext("2d");
-const reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
-let safe=true,paused=reduce,pl,sun,taken,owner,queue,over;
+const R=2,FAR=10,STEP=260,reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
+let safe=true,paused=reduce,th,N,T,shared,truth,hits,owner,queue,over,flash=0;
 const stars=Array.from({length:110},()=>[Math.random(),Math.random(),Math.random()*1.2+.3]);
-$("threads").innerHTML=P.map(p=>`<li><i style="background:${p[1]}"></i>${p[0]}<span></span></li>`).join("");
-const moveTime=()=>300+Math.random()*900;
+const rnd=(a,b)=>a+(b-a)*Math.random();
+function meteor(){const a=rnd(0,7),d=a+Math.PI+rnd(-.36,.36),s=rnd(.8,1.5);
+  return{x:FAR*Math.cos(a),y:FAR*Math.sin(a),vx:s*Math.cos(d),vy:s*Math.sin(d),power:1+Math.floor(Math.random()*10),trail:[]};}
 function reset(){
-  pl=P.map((p,i)=>({i,phase:"move",t:moveTime(),day:0,a:i*2.4,e:null,mail:false,fly:0}));
-  sun=START;taken=0;owner=null;queue=[];over=false;label();paint();
+  N=+$("n").value;T=+$("t").value;const base=Math.floor(N/T),rem=N%T;
+  th=Array.from({length:T},(_,i)=>({i,count:base+(i<rem?1:0),done:0,phase:"fly",t:0,m:meteor(),v:0}));
+  shared=truth=hits=0;owner=null;queue=[];over=false;
+  $("div").textContent=`${N} ÷ ${T}: base ${base}, remainder ${rem}`;
+  $("threads").innerHTML=th.map(p=>`<li><i style="background:${COL[p.i]}"></i>T${p.i}<em></em><span></span></li>`).join("");
+  label();paint();
 }
 function label(){$("pause").textContent=paused?"Start":"Pause";
   $("safe").setAttribute("aria-pressed",safe);$("unsafe").setAttribute("aria-pressed",!safe);}
-function enter(p){p.phase="read";p.t=STEP;p.e=sun;}
-function stepPlanet(p,dt){
-  if(p.phase==="move")p.a+=dt*.0016/(1+p.i*.28);
-  if(p.fly>0)p.fly=Math.max(0,p.fly-dt);
-  if(p.phase==="lock"){if(owner===null&&queue[0]===p.i){queue.shift();owner=p.i;enter(p);}return;}
-  if(p.phase==="mail"){if(p.mail)p.phase="done";return;}
+function nextMeteor(p){p.done++;if(p.done<p.count){p.phase="fly";p.m=meteor();}else{p.phase="done";p.m=null;}}
+function enter(p){p.phase="read";p.t=STEP;p.v=shared;}
+function stepThread(p,dt){
   if(p.phase==="done")return;
+  if(p.phase==="fly"){const m=p.m,h=dt*.005,d=Math.hypot(m.x,m.y);
+    if(d<=R){m.x*=R/d;m.y*=R/d;m.trail=[];if(safe){p.phase="lock";queue.push(p.i);}else enter(p);return;}
+    const k=.5/(d*d*d);m.vx-=k*m.x*h;m.vy-=k*m.y*h;m.x+=m.vx*h;m.y+=m.vy*h;
+    m.trail.push([m.x,m.y]);if(m.trail.length>28)m.trail.shift();
+    if(d>FAR+.6)nextMeteor(p);return;}
+  if(p.phase==="lock"){if(owner===null&&queue[0]===p.i){queue.shift();owner=p.i;enter(p);}return;}
   p.t-=dt;if(p.t>0)return;
-  if(p.phase==="move"){if(safe){p.phase="lock";queue.push(p.i);}else enter(p);}
-  else if(p.phase==="read"){p.phase="change";p.t=STEP;p.e--;}
-  else if(p.phase==="change"){p.phase="write";p.t=STEP;sun=p.e;taken++;}
+  if(p.phase==="read"){p.phase="add";p.t=STEP;p.v+=p.m.power;}
+  else if(p.phase==="add"){p.phase="write";p.t=STEP;shared=p.v;truth+=p.m.power;hits++;flash=1;}
   else if(p.phase==="write"&&safe){p.phase="unlock";p.t=STEP/2;}
-  else if(p.phase==="write"||p.phase==="unlock"){
-    if(safe)owner=null;
-    if(++p.day<DAYS){p.phase="move";p.t=moveTime();}
-    else{p.phase="post";p.t=900;p.fly=900;}
-  }
-  else if(p.phase==="post"){pl[(p.i+1)%pl.length].mail=true;p.phase="mail";}
+  else{if(safe)owner=null;nextMeteor(p);}
 }
-const WORD={move:"moving",lock:"waiting",read:"reading",change:"changing",write:"writing",unlock:"unlocking",post:"sending hello",mail:"waiting for hello",done:"finished"};
+const WORD={fly:"simulating",lock:"waiting",read:"reading",add:"adding",write:"writing",unlock:"unlocking",done:"finished"};
 function paint(){
-  const exp=START-taken,lost=sun-exp;
-  $("nSun").textContent=sun;$("nExp").textContent=exp;$("nLost").textContent=lost;
-  $("nLost").className=lost?"bad":"ok";
-  for(const li of $("live").children){
-    const l=li.dataset.l,who=pl.filter(p=>p.phase===l);
-    li.classList.toggle("on",who.length>0);
-    li.classList.toggle("off",!safe&&(l==="lock"||l==="unlock"));
-    li.lastElementChild.innerHTML=who.map(p=>`<i style="background:${P[p.i][1]}" title="${P[p.i][0]}"></i>`).join("");
-  }
-  [...$("threads").children].forEach((li,i)=>li.lastElementChild.textContent=WORD[pl[i].phase]);
-  const end=pl.every(p=>p.phase==="done");over=end;
-  const s=end?(lost?`<b class="bad">Wrong result.</b> ${lost} of ${taken} updates were lost. The Sun should have ${exp}, but it shows ${sun}.`
-                   :`<b class="ok">Correct result.</b> All ${taken} updates were counted, and every planet got its greeting.`)
-    :paused&&taken===0?"Press Start to run the planets."
-    :safe?"One planet at a time reaches the Sun. The others wait at the lock."
-    :"No lock: several planets read the same value, then overwrite each other.";
+  const lost=truth-shared;
+  $("nShared").textContent=shared;$("nTrue").textContent=truth;$("nLost").textContent=lost;$("nLost").className=lost?"bad":"ok";
+  for(const li of $("live").children){const l=li.dataset.l,who=th.filter(p=>p.phase===l);
+    li.classList.toggle("on",who.length>0);li.classList.toggle("off",!safe&&(l==="lock"||l==="unlock"));
+    li.lastElementChild.innerHTML=who.map(p=>`<i style="background:${COL[p.i]}" title="Thread ${p.i}"></i>`).join("");}
+  [...$("threads").children].forEach((li,i)=>{li.children[1].textContent=`${th[i].done}/${th[i].count}`;li.lastElementChild.textContent=WORD[th[i].phase];});
+  over=th.every(p=>p.phase==="done");
+  const s=over?(lost?`<b class="bad">Wrong result.</b> The damage should be ${truth}, but the shield shows ${shared}. ${lost} was lost.`
+      :safe?`<b class="ok">Correct result.</b> All ${hits} hits were counted.`
+      :T===1?`<b class="ok">Correct result.</b> One thread has nobody to race with. Try more threads.`
+      :`<b class="ok">Correct, but only by luck.</b> No two threads collided this time. Try more threads.`)
+    :paused&&!hits?"Press Start to run the threads."
+    :safe?"Each thread flies its own meteors. Only one thread at a time may update the shield."
+    :"No lock: if two threads read the same value, one of them erases the other's damage.";
   if($("say").dataset.s!==s){$("say").dataset.s=s;$("say").innerHTML=s;}
   draw();
 }
 function draw(){
-  const w=cv.clientWidth,d=devicePixelRatio||1;
-  if(cv.width!==Math.round(w*d)){cv.width=cv.height=Math.round(w*d);}
+  const w=cv.clientWidth,d=devicePixelRatio||1;if(cv.width!==Math.round(w*d))cv.width=cv.height=Math.round(w*d);
   g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,w);
-  const c=w/2,k=w/560,pos=p=>{const r=w*(.125+p.i*.046);return[c+r*Math.cos(p.a),c+r*Math.sin(p.a),r];};
-  g.fillStyle="#8c96b3";for(const s of stars){g.fillRect(s[0]*w,s[1]*w,s[2],s[2]);}
-  for(const p of pl){g.strokeStyle="#25304e";g.lineWidth=1;g.beginPath();g.arc(c,c,pos(p)[2],0,7);g.stroke();}
-  const crowd=pl.filter(p=>["read","change","write","unlock"].includes(p.phase));
-  for(const p of crowd){const q=pos(p);g.strokeStyle=crowd.length>1?"#ff8a70":"#f5bd4a";g.lineWidth=3*k;g.beginPath();g.moveTo(c,c);g.lineTo(q[0],q[1]);g.stroke();}
-  for(const p of pl)if(p.fly>0){const a=pos(p),b=pos(pl[(p.i+1)%pl.length]),t=1-p.fly/900;
-    g.strokeStyle="#6fd0b0";g.lineWidth=1;g.setLineDash([4,5]);g.beginPath();g.moveTo(a[0],a[1]);g.lineTo(b[0],b[1]);g.stroke();g.setLineDash([]);
-    g.fillStyle="#6fd0b0";g.beginPath();g.arc(a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,4*k+1,0,7);g.fill();}
-  const R=w*.068,gl=g.createRadialGradient(c,c,R*.5,c,c,R*1.6);gl.addColorStop(0,"#f5bd4a");gl.addColorStop(1,"#f5bd4a00");
-  g.fillStyle=gl;g.beginPath();g.arc(c,c,R*1.6,0,7);g.fill();
-  g.fillStyle="#f5bd4a";g.beginPath();g.arc(c,c,R,0,7);g.fill();
-  g.fillStyle="#2a1c00";g.textAlign="center";g.textBaseline="middle";g.font=`700 ${Math.max(16,26*k)}px system-ui`;g.fillText(sun,c,c+1);
-  g.font=`${Math.max(11,12.5*k)}px system-ui`;
-  for(const p of pl){const q=pos(p),r=P[p.i][2]*k+1;
-    g.fillStyle=P[p.i][1];g.beginPath();g.arc(q[0],q[1],r,0,7);g.fill();
-    if(p.i===5){g.strokeStyle="#cbb98a";g.lineWidth=2*k;g.beginPath();g.ellipse(q[0],q[1],r*1.8,r*.55,-.4,0,7);g.stroke();}
-    if(p.phase==="lock"){g.strokeStyle="#ece7da";g.lineWidth=1.5;g.setLineDash([3,3]);g.beginPath();g.arc(q[0],q[1],r+5,0,7);g.stroke();g.setLineDash([]);}
-    const ty=q[1]+r+11,tx=Math.min(Math.max(q[0],28),w-28);g.lineWidth=3;g.strokeStyle="#090d19";g.strokeText(P[p.i][0],tx,ty);g.fillStyle="#ece7da";g.fillText(P[p.i][0],tx,ty);}
+  const c=w/2,k=w*.47/FAR,X=x=>c+x*k,r=R*k;
+  g.fillStyle="#8c96b3";for(const s of stars)g.fillRect(s[0]*w,s[1]*w,s[2],s[2]);
+  g.save();g.beginPath();g.arc(c,c,r*.82,0,7);g.fillStyle="#2f6f9e";g.fill();g.clip();
+  g.fillStyle="#5fa777";for(const b of[[-.45,-.3,.42,.28],[.4,.2,.35,.45],[-.2,.62,.4,.18]]){g.beginPath();g.ellipse(c+b[0]*r,c+b[1]*r,b[2]*r,b[3]*r,.4,0,7);g.fill();}g.restore();
+  const busy=th.filter(p=>["read","add","write","unlock"].includes(p.phase)),bad=busy.length>1;
+  g.strokeStyle=bad?"#ff8a70":"#9fd4ff";g.lineWidth=2+3*flash;g.beginPath();g.arc(c,c,r,0,7);g.stroke();flash=Math.max(0,flash-.06);
+  g.font=`700 ${Math.max(15,w*.042)}px system-ui`;g.textAlign="center";g.textBaseline="middle";
+  g.lineWidth=4;g.strokeStyle="#0e1424";g.strokeText(shared,c,c);g.fillStyle="#fff";g.fillText(shared,c,c);
+  g.font="12px system-ui";
+  for(const p of th){const m=p.m;if(!m)continue;const x=X(m.x),y=X(m.y),s=3+m.power*.35;
+    if(m.trail.length>1){g.strokeStyle=COL[p.i];g.globalAlpha=.4;g.lineWidth=2;g.beginPath();m.trail.forEach((q,i)=>i?g.lineTo(X(q[0]),X(q[1])):g.moveTo(X(q[0]),X(q[1])));g.stroke();g.globalAlpha=1;}
+    g.fillStyle=COL[p.i];g.beginPath();g.arc(x,y,s,0,7);g.fill();
+    if(p.phase==="lock"){g.strokeStyle="#ece7da";g.lineWidth=1.5;g.setLineDash([3,3]);g.beginPath();g.arc(x,y,s+5,0,7);g.stroke();g.setLineDash([]);}
+    if(busy.includes(p)){g.strokeStyle=COL[p.i];g.lineWidth=2.5;g.beginPath();g.arc(x,y,s+5,0,7);g.stroke();}
+    const l=Math.hypot(m.x,m.y)||1,out=p.phase==="fly"?0:20,lx=Math.min(Math.max(x+m.x/l*out,14),w-14),ly=out?y+m.y/l*out:y-s-9;
+    g.lineWidth=3;g.strokeStyle="#090d19";g.strokeText("T"+p.i,lx,ly);g.fillStyle="#ece7da";g.fillText("T"+p.i,lx,ly);}
 }
 let last=performance.now();
-setInterval(()=>{const n=performance.now();let dt=Math.min(n-last,100)*$("speed").value;last=n;
-  if(paused||over)return;
-  while(dt>0){const s=Math.min(dt,16);for(const p of pl)stepPlanet(p,s);dt-=s;}
-  paint();},16);
+setInterval(()=>{const n=performance.now();let dt=Math.min(n-last,100)*$("speed").value;last=n;if(paused||over)return;
+  while(dt>0){const s=Math.min(dt,16);for(const p of th)stepThread(p,s);dt-=s;}paint();},16);
 $("safe").onclick=()=>{safe=true;paused=false;reset();};
 $("unsafe").onclick=()=>{safe=false;paused=false;reset();};
-$("again").onclick=()=>{paused=false;reset();};
+$("again").onclick=$("n").onchange=$("t").onchange=()=>{paused=false;reset();};
 $("pause").onclick=()=>{if(over){paused=false;reset();return;}paused=!paused;label();paint();};
 addEventListener("resize",draw);
 reset();
